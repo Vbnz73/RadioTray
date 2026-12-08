@@ -9,8 +9,8 @@ using RadioTray.Core.Entities;
 namespace RadioTray.Discovery
 {
     /// <summary>
-    /// Первый универсальный проход: HTML, iframe, прямые аудиоресурсы, M3U/HLS и PLS.
-    /// JavaScript не исполняется; для динамических сайтов позже подключаются адаптеры.
+    /// HTML, iframe, подключённые JavaScript-файлы, прямые аудиоресурсы и плейлисты.
+    /// JavaScript не исполняется: анализируются только конфигурации и известные шаблоны плееров.
     /// </summary>
     public sealed class RadioDiscoveryEngine
     {
@@ -18,17 +18,20 @@ namespace RadioTray.Discovery
         private readonly DiscoveryOptions _options;
         private readonly HtmlDiscoveryParser _htmlParser;
         private readonly PlaylistParser _playlistParser;
+        private readonly JavaScriptDiscoveryParser _javascriptParser;
 
         public RadioDiscoveryEngine(
             IDiscoveryHttpClient http,
             DiscoveryOptions? options = null,
             HtmlDiscoveryParser? htmlParser = null,
-            PlaylistParser? playlistParser = null)
+            PlaylistParser? playlistParser = null,
+            JavaScriptDiscoveryParser? javascriptParser = null)
         {
             _http = http ?? throw new ArgumentNullException(nameof(http));
             _options = options ?? new DiscoveryOptions();
             _htmlParser = htmlParser ?? new HtmlDiscoveryParser();
             _playlistParser = playlistParser ?? new PlaylistParser();
+            _javascriptParser = javascriptParser ?? new JavaScriptDiscoveryParser();
         }
 
         public async Task<DiscoveryRunResult> DiscoverAsync(string inputUrl, CancellationToken cancellationToken)
@@ -125,12 +128,17 @@ namespace RadioTray.Discovery
 
             if (IsHtmlContent(text, document.ContentType))
             {
+                var candidatesBeforePage = session.Candidates.Count;
                 var candidates = _htmlParser.Parse(text, document.FinalUri);
-                if (candidates.Count == 0)
-                    warnings.Add("На странице " + document.FinalUri.Host + " не найдено явных адресов потоков. Возможно, плеер формирует их динамически.");
-                else
+                if (candidates.Count > 0)
                     await ProcessCandidatesAsync(candidates, session, warnings, visited, iframeDepth,
                         playlistDepth, cancellationToken).ConfigureAwait(false);
+
+                await DiscoverScriptsAsync(text, document.FinalUri, session, warnings, visited,
+                    iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+
+                if (session.Candidates.Count == candidatesBeforePage)
+                    warnings.Add("На странице " + document.FinalUri.Host + " не удалось обнаружить поток. Проверены HTML и подключённые JavaScript-файлы; возможно, плеер загружает эфир через API или требует исполнения JavaScript.");
 
                 if (iframeDepth < _options.MaxIframeDepth)
                 {
@@ -144,6 +152,58 @@ namespace RadioTray.Discovery
 
             warnings.Add("Получен неизвестный тип содержимого от " + document.FinalUri.Host +
                 " (" + (string.IsNullOrWhiteSpace(document.ContentType) ? "тип не указан" : document.ContentType) + ").");
+        }
+
+        private async Task DiscoverScriptsAsync(
+            string html,
+            Uri pageUri,
+            DiscoverySession session,
+            IList<string> warnings,
+            ISet<string> visited,
+            int iframeDepth,
+            int playlistDepth,
+            CancellationToken cancellationToken)
+        {
+            var scriptUris = _htmlParser.GetScriptUris(html, pageUri)
+                .Take(Math.Max(0, _options.MaxScriptsPerPage));
+
+            foreach (var scriptUri in scriptUris)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (visited.Contains(scriptUri.AbsoluteUri))
+                    continue;
+
+                if (visited.Count >= Math.Max(1, _options.MaxRequests))
+                {
+                    const string warning = "Достигнут лимит сетевых запросов при анализе подключённых скриптов.";
+                    if (!warnings.Contains(warning)) warnings.Add(warning);
+                    break;
+                }
+
+                visited.Add(scriptUri.AbsoluteUri);
+                try
+                {
+                    var document = await _http.GetAsync(scriptUri, _options.MaxScriptBytes, cancellationToken)
+                        .ConfigureAwait(false);
+                    visited.Add(document.FinalUri.AbsoluteUri);
+
+                    var scriptCandidates = _javascriptParser.Parse(
+                        document.GetText(), document.FinalUri, pageUri, _htmlParser.GetPageTitle(html, pageUri));
+
+                    if (scriptCandidates.Count > 0)
+                        await ProcessCandidatesAsync(scriptCandidates, session, warnings, visited,
+                            iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Неуспешная загрузка рекламного или стороннего скрипта не должна срывать весь поиск.
+                }
+            }
         }
 
         private async Task ProcessCandidatesAsync(

@@ -1,8 +1,13 @@
 using LibVLCSharp.Shared;
+using RadioTray.Application;
+using RadioTray.Discovery;
+using RadioTray.Persistence;
 using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Windows.Media.Imaging;
+using System.Threading;
 using System.Threading.Tasks;
 using Forms = System.Windows.Forms;
 
@@ -14,10 +19,18 @@ namespace RadioTray.Prototype
         private MediaPlayer _mediaPlayer;
         private Media _currentMedia;
         private Forms.NotifyIcon _trayIcon;
+        private System.Drawing.Icon _trayAppIcon;
+        private bool _ownsTrayAppIcon;
         private bool _allowExit;
         private bool _initialized;
         private string _logPath;
+        private RadioLibraryService _libraryService;
+        private StationDiscoveryService _discoveryService;
+        private SafeHttpDiscoveryClient _discoveryHttpClient;
         private readonly object _logSync = new object();
+        // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
+        private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
+        private int _playbackRequestId;
 
         public MainWindow()
         {
@@ -29,10 +42,94 @@ namespace RadioTray.Prototype
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
+            ThemeButton.Content = ThemeManager.IsDark ? "Светлая тема" : "Тёмная тема";
             // Окно уже показано: нативный движок загружаем в фоне, не блокируя интерфейс.
             WriteLog("Окно RadioTray открыто. Запускаю LibVLC в фоновом режиме...");
             SetStatus("Загрузка аудиодвижка…");
-            await InitializePlayerAsync();
+            var playerTask = InitializePlayerAsync();
+            var servicesTask = InitializeServicesAsync();
+            await Task.WhenAll(playerTask, servicesTask);
+        }
+
+        private async Task InitializeServicesAsync()
+        {
+            try
+            {
+                var bootstrap = await Task.Run(() =>
+                {
+                    var database = new RadioTrayDatabase(RadioTrayDatabase.GetDefaultDatabasePath());
+                    database.Initialize();
+                    var service = new RadioLibraryService(new RadioLibraryRepository(database));
+                    var profile = service.GetOrCreateDefaultProfile();
+                    return new Tuple<RadioLibraryService, string>(service, profile.Name);
+                });
+
+                if (_allowExit)
+                    return;
+
+                _libraryService = bootstrap.Item1;
+                var options = new DiscoveryOptions();
+                _discoveryHttpClient = new SafeHttpDiscoveryClient(options);
+                _discoveryService = new StationDiscoveryService(new RadioDiscoveryEngine(_discoveryHttpClient, options));
+
+                LibraryButton.IsEnabled = true;
+                FavoritesButton.IsEnabled = true;
+                DiscoverButton.IsEnabled = true;
+                WriteLog("Локальная библиотека готова. Активный профиль: " + bootstrap.Item2);
+            }
+            catch (Exception ex)
+            {
+                WriteLog("Не удалось инициализировать библиотеку: " + ex);
+                SetStatus("Плеер работает, библиотека недоступна");
+            }
+        }
+
+        private void LibraryButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_libraryService == null)
+                return;
+
+            var window = new LibraryWindow(_libraryService, PlayStreamFromWindow) { Owner = this };
+            window.Show();
+        }
+
+        private void ThemeButton_Click(object sender, RoutedEventArgs e)
+        {
+            ThemeManager.Toggle();
+            ThemeButton.Content = ThemeManager.IsDark ? "Светлая тема" : "Тёмная тема";
+        }
+
+        private void FavoritesButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_libraryService == null)
+                return;
+
+            var window = new LibraryWindow(_libraryService, PlayStreamFromWindow, true) { Owner = this };
+            window.Title = "Избранное — RadioTray";
+            window.Show();
+        }
+
+        private void DiscoverButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_libraryService == null || _discoveryService == null)
+                return;
+
+            var profile = _libraryService.GetOrCreateDefaultProfile();
+            var window = new DiscoveryWindow(_discoveryService, _libraryService, profile.Id, PlayStreamFromWindow)
+            {
+                Owner = this
+            };
+            window.Show();
+        }
+
+        private void PlayStreamFromWindow(string url)
+        {
+            if (_allowExit || string.IsNullOrWhiteSpace(url))
+                return;
+
+            ShowMainWindow();
+            StreamUrlTextBox.Text = url;
+            PlayCurrent();
         }
 
         private async Task InitializePlayerAsync()
@@ -42,7 +139,7 @@ namespace RadioTray.Prototype
                 // Core.Initialize и загрузка нативных модулей могут занять время.
                 var initializedLibVlc = await Task.Run(() =>
                 {
-                    Core.Initialize();
+                    LibVLCSharp.Shared.Core.Initialize();
                     return new LibVLC(true, "--no-video");
                 });
 
@@ -99,9 +196,41 @@ namespace RadioTray.Prototype
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Выход", null, (s, e) => ExitApplication());
 
+            // Для заголовка окна используем обычную крупную иконку приложения.
+            var windowIconPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "RadioTray.ico");
+            if (System.IO.File.Exists(windowIconPath))
+            {
+                try
+                {
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit();
+                    bitmap.UriSource = new Uri(windowIconPath, UriKind.Absolute);
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.EndInit();
+                    Icon = bitmap;
+                }
+                catch (Exception ex)
+                {
+                    WriteLog("Не удалось установить значок окна: " + ex.Message);
+                }
+            }
+
+            // Для системного трея загружаем отдельный упрощённый ICO с кадрами 16/24/32/48 px.
+            var trayIconPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "RadioTray.Tray.ico");
+            if (System.IO.File.Exists(trayIconPath))
+            {
+                _trayAppIcon = new System.Drawing.Icon(trayIconPath);
+                _ownsTrayAppIcon = true;
+            }
+            else
+            {
+                _trayAppIcon = System.Drawing.SystemIcons.Application;
+                WriteLog("Отдельный значок трея не найден: " + trayIconPath);
+            }
+
             _trayIcon = new Forms.NotifyIcon
             {
-                Icon = System.Drawing.SystemIcons.Application,
+                Icon = _trayAppIcon,
                 Text = "RadioTray — готов",
                 ContextMenuStrip = menu,
                 Visible = true
@@ -146,7 +275,7 @@ namespace RadioTray.Prototype
             }
         }
 
-        private void PlayCurrent()
+        private async void PlayCurrent()
         {
             if (!_initialized || _mediaPlayer == null)
             {
@@ -164,23 +293,46 @@ namespace RadioTray.Prototype
                 return;
             }
 
+            // Новая команда вытесняет ожидающее переключение на предыдущий адрес.
+            var requestId = Interlocked.Increment(ref _playbackRequestId);
+            SetStatus("Подключение к потоку…");
+            WriteLog("Подключение: " + uri);
+
             try
             {
-                StopCurrentMedia();
-                _currentMedia = new Media(_libVlc, uri);
-                _currentMedia.AddOption(":network-caching=1000");
-
-                SetStatus("Подключение к потоку…");
-                WriteLog("Подключение: " + uri);
-                if (!_mediaPlayer.Play(_currentMedia))
+                await Task.Run(() =>
                 {
-                    SetStatus("LibVLC не смог начать воспроизведение");
-                    WriteLog("MediaPlayer.Play вернул false.");
-                }
+                    _playbackGate.Wait();
+                    try
+                    {
+                        if (requestId != Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                            return;
+
+                        // Stop/Dispose/Play не блокируют поток интерфейса и не выполняются одновременно.
+                        StopCurrentMedia();
+                        if (requestId != Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                            return;
+
+                        var media = new Media(_libVlc, uri);
+                        media.AddOption(":network-caching=1000");
+                        _currentMedia = media;
+                        if (!_mediaPlayer.Play(media))
+                        {
+                            _currentMedia = null;
+                            media.Dispose();
+                            throw new InvalidOperationException("LibVLC не смог начать воспроизведение.");
+                        }
+                    }
+                    finally
+                    {
+                        _playbackGate.Release();
+                    }
+                });
             }
             catch (Exception ex)
             {
-                SetStatus("Ошибка запуска потока");
+                if (requestId == Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                    SetStatus("Ошибка запуска потока");
                 WriteLog("Ошибка Play: " + ex);
             }
         }
@@ -190,16 +342,30 @@ namespace RadioTray.Prototype
             StopPlayback();
         }
 
-        private void StopPlayback()
+        private async void StopPlayback()
         {
             if (_mediaPlayer == null)
                 return;
 
+            // Отменяем ожидающий запуск и ставим остановку в ту же очередь LibVLC.
+            var stopRequestId = Interlocked.Increment(ref _playbackRequestId);
+            SetStatus("Остановка…");
             try
             {
-                _mediaPlayer.Stop();
-                StopCurrentMedia();
-                SetStatus("Остановлено");
+                await Task.Run(() =>
+                {
+                    _playbackGate.Wait();
+                    try
+                    {
+                        StopCurrentMedia();
+                    }
+                    finally
+                    {
+                        _playbackGate.Release();
+                    }
+                });
+                if (stopRequestId == Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                    SetStatus("Остановлено");
                 WriteLog("Воспроизведение остановлено пользователем.");
             }
             catch (Exception ex)
@@ -296,11 +462,24 @@ namespace RadioTray.Prototype
                 WriteLog("Ошибка освобождения ресурсов: " + ex.Message);
             }
 
+            if (_discoveryHttpClient != null)
+            {
+                _discoveryHttpClient.Dispose();
+                _discoveryHttpClient = null;
+            }
+
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
                 _trayIcon = null;
+            }
+
+            if (_ownsTrayAppIcon && _trayAppIcon != null)
+            {
+                _trayAppIcon.Dispose();
+                _trayAppIcon = null;
+                _ownsTrayAppIcon = false;
             }
         }
 

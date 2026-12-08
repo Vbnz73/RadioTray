@@ -38,7 +38,9 @@ namespace RadioTray.Discovery
             {
                 Timeout = Timeout.InfiniteTimeSpan
             };
-            _client.DefaultRequestHeaders.UserAgent.ParseAdd("RadioTray/0.1 (internet radio discovery)");
+            // Некоторые радиосайты блокируют неизвестные User-Agent. Используем обычный браузерный заголовок.
+            _client.DefaultRequestHeaders.UserAgent.ParseAdd(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             _client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/json,application/vnd.apple.mpegurl,application/x-mpegURL,audio/x-mpegurl,audio/*,text/plain;q=0.8,*/*;q=0.2");
         }
 

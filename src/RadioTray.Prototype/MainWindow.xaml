@@ -1,10 +1,10 @@
 <Window x:Class="RadioTray.Prototype.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="RadioTray — проверочный прототип"
+        Title="RadioTray — интернет-радио"
         Width="760" Height="610" MinWidth="620" MinHeight="500"
         WindowStartupLocation="CenterScreen"
-        Background="#F2F4F7"
+        Background="{DynamicResource WindowBackground}"
         StateChanged="Window_StateChanged"
         Closing="Window_Closing" Loaded="Window_Loaded">
     <Window.Resources>
@@ -25,50 +25,62 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Margin="0,0,0,22">
-            <TextBlock Text="RadioTray" FontSize="30" FontWeight="SemiBold" Foreground="#172033"/>
-            <TextBlock Text="Проверочный прототип аудиодвижка и системного трея"
-                       FontSize="13" Foreground="#667085" Margin="0,3,0,0"/>
-        </StackPanel>
-        <Border Grid.Row="1" Background="White" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+        <DockPanel Grid.Row="0" Margin="0,0,0,18">
             <StackPanel>
-                <TextBlock Text="Адрес аудиопотока" FontWeight="SemiBold" FontSize="14" Foreground="#344054" Margin="0,0,0,8"/>
+                <TextBlock Text="RadioTray" FontSize="30" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                <TextBlock Text="Интернет-радио, библиотека и поиск станций"
+                           FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Button x:Name="LibraryButton" Content="Моя библиотека" Click="LibraryButton_Click"
+                        IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                <Button x:Name="FavoritesButton" Content="Избранное" Click="FavoritesButton_Click"
+                        IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                <Button x:Name="ThemeButton" Content="Тёмная тема" Click="ThemeButton_Click"
+                        Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                <Button x:Name="DiscoverButton" Content="Найти станции" Click="DiscoverButton_Click"
+                        IsEnabled="False" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0" Margin="0"/>
+            </StackPanel>
+        </DockPanel>
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+            <StackPanel>
+                <TextBlock Text="Адрес аудиопотока" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"/>
                 <TextBox x:Name="StreamUrlTextBox" Text="https://radiorecord.hostingradio.ru/deep96.aacp"
-                         Height="36" Padding="9,7" FontSize="13" VerticalContentAlignment="Center" BorderBrush="#D0D5DD"/>
+                         Height="36" Padding="9,7" FontSize="13" VerticalContentAlignment="Center" BorderBrush="{DynamicResource BorderDefault}"/>
                 <TextBlock Text="Radio Record Deep · AAC/AACP · адрес проверен перед сборкой прототипа"
-                           FontSize="11" Foreground="#667085" Margin="0,7,0,0"/>
+                           FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,7,0,0"/>
             </StackPanel>
         </Border>
-        <Border Grid.Row="2" Background="White" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+        <Border Grid.Row="2" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
             <StackPanel>
-                <TextBlock Text="Воспроизведение" FontWeight="SemiBold" FontSize="14" Foreground="#344054" Margin="0,0,0,12"/>
+                <TextBlock Text="Воспроизведение" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12"/>
                 <WrapPanel>
-                    <Button x:Name="PlayButton" Content="▶  Слушать" Click="PlayButton_Click" Background="#2457D6" Foreground="White" BorderThickness="0"/>
-                    <Button x:Name="StopButton" Content="■  Стоп" Click="StopButton_Click" Background="#EAECF0" Foreground="#344054" BorderThickness="0"/>
-                    <Button x:Name="PauseButton" Content="Ⅱ  Пауза" Click="PauseButton_Click" Background="#EAECF0" Foreground="#344054" BorderThickness="0"/>
+                    <Button x:Name="PlayButton" Content="▶  Слушать" Click="PlayButton_Click" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>
+                    <Button x:Name="StopButton" Content="■  Стоп" Click="StopButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                    <Button x:Name="PauseButton" Content="Ⅱ  Пауза" Click="PauseButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 </WrapPanel>
                 <DockPanel Margin="0,16,0,0">
-                    <TextBlock Text="Громкость" VerticalAlignment="Center" Foreground="#475467" Margin="0,0,14,0"/>
-                    <TextBlock x:Name="VolumeValueText" Text="80%" Width="42" TextAlignment="Right" VerticalAlignment="Center" Foreground="#475467" DockPanel.Dock="Right"/>
+                    <TextBlock Text="Громкость" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,14,0"/>
+                    <TextBlock x:Name="VolumeValueText" Text="80%" Width="42" TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" DockPanel.Dock="Right"/>
                     <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="80" VerticalAlignment="Center" ValueChanged="VolumeSlider_ValueChanged"/>
                 </DockPanel>
             </StackPanel>
         </Border>
-        <Border Grid.Row="3" Background="White" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+        <Border Grid.Row="3" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
             <DockPanel>
-                <TextBlock Text="Состояние" FontWeight="SemiBold" Foreground="#667085" DockPanel.Dock="Left" Margin="0,0,16,0"/>
-                <TextBlock x:Name="StatusText" Text="Инициализация аудиодвижка…" FontWeight="SemiBold" Foreground="#2457D6" TextWrapping="Wrap"/>
+                <TextBlock Text="Состояние" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" DockPanel.Dock="Left" Margin="0,0,16,0"/>
+                <TextBlock x:Name="StatusText" Text="Инициализация аудиодвижка…" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" TextWrapping="Wrap"/>
             </DockPanel>
         </Border>
-        <Border Grid.Row="4" Background="White" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+        <Border Grid.Row="4" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
             <DockPanel>
-                <TextBlock Text="Диагностика LibVLC" FontWeight="SemiBold" FontSize="14" Foreground="#344054" DockPanel.Dock="Top" Margin="0,0,0,10"/>
+                <TextBlock Text="Диагностика LibVLC" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" DockPanel.Dock="Top" Margin="0,0,0,10"/>
                 <TextBox x:Name="LogTextBox" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Auto" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11"
-                         Background="#101828" Foreground="#D0D5DD" BorderThickness="0" Padding="10"/>
+                         Background="{DynamicResource LogBackground}" Foreground="{DynamicResource LogForeground}" BorderThickness="0" Padding="10"/>
             </DockPanel>
         </Border>
         <TextBlock Grid.Row="5" Text="Закрытие окна скрывает RadioTray в трей. Для полного выхода используйте меню значка рядом с часами."
-                   FontSize="11" Foreground="#667085" TextWrapping="Wrap"/>
+                   FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
     </Grid>
 </Window>

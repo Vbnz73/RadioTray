@@ -1,0 +1,213 @@
+using System;
+using System.IO;
+using System.Linq;
+using Microsoft.Data.Sqlite;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using RadioTray.Application;
+using RadioTray.Core.Discovery;
+using RadioTray.Core.Entities;
+using RadioTray.Persistence;
+
+namespace RadioTray.Application.Tests
+{
+    [TestClass]
+    public sealed class RadioLibraryServiceTests
+    {
+        [TestMethod]
+        public void GetOrCreateDefaultProfileCreatesOneAndReusesIt()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+
+                var first = service.GetOrCreateDefaultProfile();
+                var second = service.GetOrCreateDefaultProfile();
+
+                Assert.AreEqual("Основной", first.Name);
+                Assert.AreEqual(first.Id, second.Id);
+                Assert.AreEqual(1, service.GetProfiles().Count);
+            }
+        }
+
+        [TestMethod]
+        public void AddDiscoveredCandidateSavesStationStreamsGenresAndFavorite()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var repository = new RadioLibraryRepository(database.Instance);
+                var service = new RadioLibraryService(repository);
+                var profile = service.GetOrCreateDefaultProfile();
+                var candidate = CreateCandidate("DeepNova - Best Deep House", "https://cdn.example.test/deep.mp3");
+                candidate.SuggestedBroadcasterName = "DeepNova";
+                candidate.GenreNames.Add("Deep House");
+                candidate.Streams.Add(new StreamCandidate
+                {
+                    Url = "https://cdn.example.test/deep-320.mp3",
+                    Format = StreamFormat.DirectAudio,
+                    CheckStatus = StreamCheckStatus.Unknown,
+                    Method = DiscoveryMethod.HtmlLink,
+                    FoundOnPageUrl = "https://deepnovaradio.com/"
+                });
+
+                var saved = service.AddDiscoveredCandidate(profile.Id, candidate, true);
+                var favorites = service.GetFavoriteStations(profile.Id);
+
+                Assert.AreEqual(1, favorites.Count);
+                Assert.AreEqual(saved.Id, favorites[0].Id);
+                Assert.AreEqual(2, saved.Streams.Count);
+                Assert.AreEqual(1, saved.GenreIds.Count);
+                Assert.IsNotNull(saved.BroadcasterId);
+                Assert.AreEqual(1, saved.Sources.Count);
+                Assert.AreEqual("Deep House", service.GetGenres()[0].Name);
+            }
+        }
+
+        [TestMethod]
+        public void CandidateWithSharedStreamMergesIntoExistingStation()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var repository = new RadioLibraryRepository(database.Instance);
+                var service = new RadioLibraryService(repository);
+                var profile = service.GetOrCreateDefaultProfile();
+
+                var first = CreateCandidate("DeepNova", "https://cdn.example.test/deep.mp3");
+                var original = service.AddDiscoveredCandidate(profile.Id, first, false);
+
+                var second = CreateCandidate("DeepNova — High Quality", "https://cdn.example.test/deep.mp3");
+                second.Streams.Add(new StreamCandidate
+                {
+                    Url = "https://cdn.example.test/deep-320.mp3",
+                    Format = StreamFormat.DirectAudio,
+                    Method = DiscoveryMethod.Playlist
+                });
+                var merged = service.AddDiscoveredCandidate(profile.Id, second, false);
+
+                Assert.AreEqual(original.Id, merged.Id);
+                Assert.AreEqual(1, service.GetAllStations().Count);
+                Assert.AreEqual(2, service.GetAllStations()[0].Streams.Count);
+                Assert.IsTrue(service.GetAllStations()[0].AlternateNames.Contains("DeepNova — High Quality"));
+            }
+        }
+
+        [TestMethod]
+        public void FavoritesAreIndependentBetweenProfiles()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var firstProfile = service.GetOrCreateDefaultProfile();
+                var secondProfile = service.CreateProfile("Для брата");
+                var station = service.AddDiscoveredCandidate(firstProfile.Id,
+                    CreateCandidate("Classic Rock", "https://cdn.example.test/rock.mp3"), true);
+
+                service.SetFavorite(secondProfile.Id, station.Id, false);
+
+                Assert.AreEqual(1, service.GetFavoriteStations(firstProfile.Id).Count);
+                Assert.AreEqual(0, service.GetFavoriteStations(secondProfile.Id).Count);
+            }
+        }
+
+        [TestMethod]
+        public void RatingAndHiddenStateAreSavedPerProfile()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var station = service.AddDiscoveredCandidate(profile.Id,
+                    CreateCandidate("Radio One", "https://cdn.example.test/one.mp3"), false);
+
+                service.SetRating(profile.Id, station.Id, 5);
+                service.SetHidden(profile.Id, station.Id, true);
+
+                Assert.AreEqual(0, service.GetFavoriteStations(profile.Id).Count);
+                var preference = new RadioLibraryRepository(database.Instance).GetStationPreference(profile.Id, station.Id);
+                Assert.IsNotNull(preference);
+                Assert.AreEqual(5, preference!.Rating);
+                Assert.IsTrue(preference.IsHidden);
+            }
+        }
+
+        [TestMethod]
+        public void AddGenreToStationCreatesGenreAndDoesNotDuplicateIt()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var station = service.AddDiscoveredCandidate(profile.Id,
+                    CreateCandidate("Deep Radio", "https://cdn.example.test/deep.mp3"), false);
+
+                service.AddGenreToStation(station.Id, "Deep House");
+                service.AddGenreToStation(station.Id, "deep house");
+
+                var saved = service.GetAllStations().Single();
+                Assert.AreEqual(1, service.GetGenres().Count);
+                Assert.AreEqual(1, saved.GenreIds.Count);
+            }
+        }
+
+        [TestMethod]
+        public void CandidateWithoutStreamsCannotBeSaved()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var candidate = new StationCandidate { Name = "Empty station" };
+
+                Assert.ThrowsExactly<ArgumentException>(() =>
+                    service.AddDiscoveredCandidate(profile.Id, candidate, false));
+            }
+        }
+
+        private static StationCandidate CreateCandidate(string name, string streamUrl)
+        {
+            var candidate = new StationCandidate { Name = name };
+            candidate.Streams.Add(new StreamCandidate
+            {
+                Url = streamUrl,
+                Format = StreamFormat.DirectAudio,
+                CheckStatus = StreamCheckStatus.Unknown,
+                Method = DiscoveryMethod.HtmlAudioElement,
+                FoundOnPageUrl = "https://example.test/"
+            });
+            candidate.Evidence.Add(new DiscoveryEvidence
+            {
+                SourceUrl = "https://example.test/",
+                Method = DiscoveryMethod.HtmlAudioElement,
+                Explanation = "HTML audio source"
+            });
+            return candidate;
+        }
+
+        private sealed class TemporaryDatabase : IDisposable
+        {
+            private readonly string _directory;
+
+            public TemporaryDatabase()
+            {
+                _directory = Path.Combine(Path.GetTempPath(), "RadioTray.Application.Tests", Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(_directory);
+                Instance = new RadioTrayDatabase(Path.Combine(_directory, "test.db"));
+            }
+
+            public RadioTrayDatabase Instance { get; }
+
+            public void Dispose()
+            {
+                SqliteConnection.ClearAllPools();
+                if (Directory.Exists(_directory))
+                    Directory.Delete(_directory, true);
+            }
+        }
+    }
+}

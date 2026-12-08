@@ -10,12 +10,30 @@
     <Nullable>disable</Nullable>
     <AssemblyName>RadioTray.Prototype</AssemblyName>
     <RootNamespace>RadioTray.Prototype</RootNamespace>
+    <ApplicationIcon>..\..\assets\RadioTray.ico</ApplicationIcon>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
     <PackageReference Include="LibVLCSharp.WPF" Version="3.10.2" />
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RadioTray.Application\RadioTray.Application.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\assets\RadioTray.ico">
+      <Link>assets\RadioTray.ico</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\assets\RadioTray.png">
+      <Link>assets\RadioTray.png</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\assets\RadioTray.Tray.ico">
+      <Link>assets\RadioTray.Tray.ico</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
   <Target Name="RemoveNonX64LibVLCArchitecturesAfterBuild" AfterTargets="Build">
     <!-- Прототип собирается только x64: не копируем нативные x86 и ARM64 файлы. -->

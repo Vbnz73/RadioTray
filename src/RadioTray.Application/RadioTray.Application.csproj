@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>RadioTray.Application</AssemblyName>
+    <RootNamespace>RadioTray.Application</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RadioTray.Core\RadioTray.Core.csproj" />
+    <ProjectReference Include="..\RadioTray.Persistence\RadioTray.Persistence.csproj" />
+    <ProjectReference Include="..\RadioTray.Discovery\RadioTray.Discovery.csproj" />
+  </ItemGroup>
+</Project>

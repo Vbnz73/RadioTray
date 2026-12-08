@@ -1,0 +1,131 @@
+<Window x:Class="RadioTray.Prototype.LibraryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Моя библиотека — RadioTray"
+        Width="940" Height="680" MinWidth="760" MinHeight="540"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBackground}">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MinWidth" Value="92"/>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Padding" Value="6,5"/>
+            <Setter Property="MinHeight" Value="32"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,16">
+            <StackPanel>
+                <TextBlock Text="Моя библиотека" FontSize="25" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                <TextBlock Text="Станции, жанры, профили и избранное" FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <TextBlock Text="Профиль" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                <ComboBox x:Name="ProfileComboBox" Width="175" DisplayMemberPath="Name"
+                          SelectionChanged="ProfileComboBox_SelectionChanged" Margin="0,0,8,0"/>
+                <Button Content="Новый профиль" Click="NewProfileButton_Click" Margin="0"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBackground}" CornerRadius="9" Padding="12" Margin="0,0,0,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*"/>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SearchTextBox" Grid.Column="0" Height="34" Padding="9,7"
+                         VerticalContentAlignment="Center" BorderBrush="{DynamicResource BorderDefault}"
+                         ToolTip="Поиск по названию станции" TextChanged="SearchTextBox_TextChanged"/>
+                <ComboBox x:Name="GenreFilterComboBox" Grid.Column="1" Margin="10,0,0,0"
+                          SelectionChanged="GenreFilterComboBox_SelectionChanged"/>
+                <CheckBox x:Name="FavoritesOnlyCheckBox" Grid.Column="2" Content="Избранное"
+                          VerticalAlignment="Center" Margin="14,0,0,0"
+                          Checked="FilterCheckBox_Changed" Unchecked="FilterCheckBox_Changed"/>
+                <CheckBox x:Name="IncludeHiddenCheckBox" Grid.Column="3" Content="Скрытые"
+                          VerticalAlignment="Center" Margin="14,0,0,0"
+                          Checked="FilterCheckBox_Changed" Unchecked="FilterCheckBox_Changed"/>
+                <Button Grid.Column="4" Content="Обновить" Click="RefreshButton_Click" Margin="14,0,0,0"/>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.2*"/>
+                <ColumnDefinition Width="1*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceBackground}" CornerRadius="9" Padding="10" Margin="0,0,8,0">
+                <DockPanel>
+                    <TextBlock Text="Станции" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"
+                               DockPanel.Dock="Top" Margin="2,0,0,9"/>
+                    <DataGrid x:Name="StationsGrid" AutoGenerateColumns="False"
+                              IsReadOnly="True" CanUserAddRows="False" SelectionMode="Single"
+                              SelectionUnit="FullRow" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              Background="{DynamicResource SurfaceBackground}" BorderThickness="0" RowBackground="{DynamicResource SurfaceBackground}"
+                              AlternatingRowBackground="{DynamicResource GridAlternate}" SelectionChanged="StationsGrid_SelectionChanged">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Станция" Binding="{Binding Name}" Width="2*"/>
+                            <DataGridTextColumn Header="Жанры" Binding="{Binding GenresText}" Width="1.5*"/>
+                            <DataGridTextColumn Header="Потоки" Binding="{Binding StreamCount}" Width="65"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </Border>
+            <Border Grid.Column="1" Background="{DynamicResource SurfaceBackground}" CornerRadius="9" Padding="10" Margin="8,0,0,0">
+                <DockPanel>
+                    <TextBlock Text="Потоки выбранной станции" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"
+                               DockPanel.Dock="Top" Margin="2,0,0,9"/>
+                    <DataGrid x:Name="StreamsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
+                              MouseDoubleClick="StreamsGrid_MouseDoubleClick"
+                              ToolTip="Дважды щёлкните по потоку, чтобы начать воспроизведение">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Формат" Binding="{Binding FormatText}" Width="80"/>
+                            <DataGridTextColumn Header="Качество" Binding="{Binding BitrateText}" Width="80"/>
+                            <DataGridTextColumn Header="Адрес" Binding="{Binding Url}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <DockPanel Grid.Row="3" Margin="0,14,0,0">
+            <TextBlock x:Name="InfoTextBlock" Text="Загрузка библиотеки…" VerticalAlignment="Center"
+                       Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" DockPanel.Dock="Left"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <ComboBox x:Name="GenreAssignComboBox" Width="140" IsEditable="True" Margin="0,0,8,0"
+                          ToolTip="Выберите или введите жанр"/>
+                <Button Content="Назначить жанр" Click="AssignGenreButton_Click"/>
+                <Button Content="Слушать" Background="{DynamicResource Accent}" Foreground="White"
+                        BorderThickness="0" Click="PlayButton_Click"/>
+                <Button x:Name="FavoriteButton" Content="В избранное" Click="FavoriteButton_Click"/>
+                <ComboBox x:Name="RatingComboBox" Width="92" Margin="0,0,8,0" SelectedIndex="0">
+                    <ComboBoxItem Content="Без оценки"/>
+                    <ComboBoxItem Content="1"/>
+                    <ComboBoxItem Content="2"/>
+                    <ComboBoxItem Content="3"/>
+                    <ComboBoxItem Content="4"/>
+                    <ComboBoxItem Content="5"/>
+                </ComboBox>
+                <Button Content="Оценить" Click="RatingButton_Click"/>
+                <Button x:Name="HiddenButton" Content="Скрыть" Click="HiddenButton_Click" Margin="0"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

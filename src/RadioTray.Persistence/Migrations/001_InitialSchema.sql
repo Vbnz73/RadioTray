@@ -138,6 +138,7 @@ CREATE TABLE profile_station_tags (
 CREATE INDEX ix_stations_name ON stations(name COLLATE NOCASE);
 CREATE INDEX ix_stations_broadcaster ON stations(broadcaster_id);
 CREATE INDEX ix_streams_station ON streams(station_id);
+CREATE INDEX ix_streams_url ON streams(url);
 CREATE INDEX ix_streams_check_status ON streams(last_check_status);
 CREATE INDEX ix_station_genres_genre ON station_genres(genre_id);
 CREATE INDEX ix_station_sources_station ON station_sources(station_id);

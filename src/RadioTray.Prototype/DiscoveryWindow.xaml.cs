@@ -1,0 +1,245 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using RadioTray.Application;
+using RadioTray.Core.Discovery;
+using RadioTray.Core.Entities;
+
+namespace RadioTray.Prototype
+{
+    public partial class DiscoveryWindow : Window
+    {
+        private readonly StationDiscoveryService _discoveryService;
+        private readonly RadioLibraryService _libraryService;
+        private readonly Guid _profileId;
+        private readonly Action<string> _playStream;
+        private CancellationTokenSource _searchCancellation;
+
+        public DiscoveryWindow(
+            StationDiscoveryService discoveryService,
+            RadioLibraryService libraryService,
+            Guid profileId,
+            Action<string> playStream)
+        {
+            _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
+            _libraryService = libraryService ?? throw new ArgumentNullException(nameof(libraryService));
+            _profileId = profileId;
+            _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
+            InitializeComponent();
+            GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
+        }
+
+        private async void FindButton_Click(object sender, RoutedEventArgs e)
+        {
+            var pageUrl = PageUrlTextBox.Text.Trim();
+            if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                MessageBox.Show("Укажите полный адрес сайта, начинающийся с http:// или https://.",
+                    "RadioTray", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            _searchCancellation?.Cancel();
+            var searchCancellation = new CancellationTokenSource();
+            _searchCancellation = searchCancellation;
+            SetSearching(true);
+            CandidatesGrid.ItemsSource = null;
+            StreamsGrid.ItemsSource = null;
+            WarningsTextBlock.Text = string.Empty;
+            StatusTextBlock.Text = "Анализирую страницу и доступные плейлисты…";
+            InfoTextBlock.Text = "Это может занять несколько секунд.";
+
+            try
+            {
+                var result = await _discoveryService.DiscoverAsync(uri.AbsoluteUri, searchCancellation.Token);
+                if (result.Session.Status == DiscoverySessionStatus.Cancelled)
+                {
+                    StatusTextBlock.Text = "Поиск отменён.";
+                    return;
+                }
+                var rows = result.Session.Candidates
+                    .Select(candidate => new CandidateListItem(candidate))
+                    .ToList();
+
+                CandidatesGrid.ItemsSource = rows;
+                if (rows.Count > 0)
+                    CandidatesGrid.SelectedIndex = 0;
+
+                var streamCount = rows.Sum(row => row.StreamCount);
+                StatusTextBlock.Text = result.Session.Status == DiscoverySessionStatus.CompletedWithWarnings
+                    ? "Готово с предупреждениями: станций — " + rows.Count + ", потоков — " + streamCount + "."
+                    : "Готово: станций-кандидатов — " + rows.Count + ", потоков — " + streamCount + ".";
+                WarningsTextBlock.Text = result.Warnings.Count == 0
+                    ? "Предупреждений нет. Потоки пока не проверены на реальную доступность."
+                    : string.Join(Environment.NewLine, result.Warnings);
+                InfoTextBlock.Text = rows.Count == 0
+                    ? "Явные потоки не найдены. Возможно, сайт использует динамический плеер."
+                    : "Выберите станцию, затем поток и действие.";
+            }
+            catch (OperationCanceledException)
+            {
+                StatusTextBlock.Text = "Поиск отменён.";
+            }
+            catch (Exception ex)
+            {
+                StatusTextBlock.Text = "Не удалось выполнить поиск.";
+                WarningsTextBlock.Text = ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(_searchCancellation, searchCancellation))
+                    _searchCancellation = null;
+                searchCancellation.Dispose();
+                if (IsLoaded)
+                    SetSearching(false);
+            }
+        }
+
+        private void SetSearching(bool searching)
+        {
+            FindButton.IsEnabled = !searching;
+            CancelButton.IsEnabled = searching;
+            PageUrlTextBox.IsEnabled = !searching;
+        }
+
+        private void CancelButton_Click(object sender, RoutedEventArgs e)
+        {
+            _searchCancellation?.Cancel();
+        }
+
+        private void CandidatesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            var candidate = (CandidatesGrid.SelectedItem as CandidateListItem)?.Candidate;
+            StreamsGrid.ItemsSource = candidate == null
+                ? null
+                : candidate.Streams
+                    // Сначала показываем прямые аудиопотоки: у некоторых сайтов HLS-ссылка
+                    // в каталоге устарела, а AAC/MP3-вариант рядом продолжает работать.
+                    .OrderBy(stream => stream.Format == StreamFormat.DirectAudio ? 0 : 1)
+                    .Select(stream => new StreamListItem(stream))
+                    .ToList();
+            GenreComboBox.Text = candidate?.GenreNames.FirstOrDefault() ?? string.Empty;
+
+            if (StreamsGrid.Items.Count > 0)
+                StreamsGrid.SelectedIndex = 0;
+        }
+
+        private void ListenButton_Click(object sender, RoutedEventArgs e)
+        {
+            var stream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+            if (stream == null)
+            {
+                MessageBox.Show("Сначала выберите поток.", "RadioTray",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            _playStream(stream.Url);
+        }
+
+        // Двойной щелчок именно по строке потока запускает его сразу,
+        // без необходимости нажимать отдельную кнопку «Слушать поток».
+        private void StreamsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var clickedRow = ItemsControl.ContainerFromElement(
+                StreamsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+
+            if (clickedRow == null)
+                return;
+
+            var stream = (clickedRow.Item as StreamListItem)?.Stream;
+            if (stream == null)
+                return;
+
+            StreamsGrid.SelectedItem = clickedRow.Item;
+            _playStream(stream.Url);
+        }
+
+        private void AddToLibraryButton_Click(object sender, RoutedEventArgs e)
+        {
+            SaveSelectedCandidate(false);
+        }
+
+        private void AddFavoriteButton_Click(object sender, RoutedEventArgs e)
+        {
+            SaveSelectedCandidate(true);
+        }
+
+        private void SaveSelectedCandidate(bool favorite)
+        {
+            var candidate = (CandidatesGrid.SelectedItem as CandidateListItem)?.Candidate;
+            if (candidate == null)
+            {
+                MessageBox.Show("Сначала выберите найденную станцию.", "RadioTray",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            try
+            {
+                var selectedGenre = GenreComboBox.Text.Trim();
+                if (!string.IsNullOrWhiteSpace(selectedGenre) &&
+                    !candidate.GenreNames.Any(name => string.Equals(name, selectedGenre, StringComparison.OrdinalIgnoreCase)))
+                    candidate.GenreNames.Add(selectedGenre);
+
+                var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, favorite);
+                var savedGenre = GenreComboBox.Text;
+                GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
+                GenreComboBox.Text = savedGenre;
+                StatusTextBlock.Text = favorite
+                    ? "Станция «" + station.Name + "» добавлена в библиотеку и избранное."
+                    : "Станция «" + station.Name + "» добавлена в библиотеку.";
+                InfoTextBlock.Text = "Можно продолжить поиск или закрыть это окно.";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось сохранить станцию.\n\n" + ex.Message,
+                    "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            _searchCancellation?.Cancel();
+            _searchCancellation?.Dispose();
+            _searchCancellation = null;
+        }
+
+        private sealed class CandidateListItem
+        {
+            public CandidateListItem(StationCandidate candidate)
+            {
+                Candidate = candidate;
+                Name = candidate.Name;
+                StreamCount = candidate.Streams.Count;
+                GenresText = candidate.GenreNames.Count == 0 ? "Не определён" : string.Join(", ", candidate.GenreNames);
+            }
+
+            public StationCandidate Candidate { get; }
+            public string Name { get; }
+            public int StreamCount { get; }
+            public string GenresText { get; }
+        }
+
+        private sealed class StreamListItem
+        {
+            public StreamListItem(StreamCandidate stream)
+            {
+                Stream = stream;
+                Url = stream.Url;
+                FormatText = stream.Format.ToString();
+                BitrateText = stream.BitrateKbps.HasValue ? stream.BitrateKbps.Value + " кбит/с" : "неизвестно";
+            }
+
+            public StreamCandidate Stream { get; }
+            public string Url { get; }
+            public string FormatText { get; }
+            public string BitrateText { get; }
+        }
+    }
+}

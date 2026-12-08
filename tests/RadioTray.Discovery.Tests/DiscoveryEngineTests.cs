@@ -32,6 +32,47 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public void HtmlParser_ExtractsRadioVibeStationUrlAttributes()
+        {
+            var html = @"<html><head><title>Radio Vibe</title></head><body>
+                <button data-station-id='67065'
+                    data-station-url='https://h.getradio.me/spdeep/hls.m3u8'
+                    data-station-url-fallback='https://h.getradio.me/spdeep/hls.m3u8'
+                    data-station-name='SOUNDPARK DEEP'></button>
+                </body></html>";
+
+            var result = new HtmlDiscoveryParser().Parse(html, new Uri("https://radio-vibe.example/"));
+
+            Assert.AreEqual(1, result.Count);
+            Assert.AreEqual("SOUNDPARK DEEP", result[0].Name);
+            Assert.AreEqual(1, result[0].Streams.Count);
+            Assert.AreEqual("https://h.getradio.me/spdeep/hls.m3u8", result[0].Streams[0].Url);
+            Assert.AreEqual(StreamFormat.HLS, result[0].Streams[0].Format);
+        }
+
+        [TestMethod]
+        public void HtmlParser_ExtractsEveryRadioOnlineTrackQuality()
+        {
+            var html = @"<html><head><title>Radio Online</title></head><body>
+                <div class='radio-card' data-station-title='Ретро FM'
+                    data-track='https://hls.example/retro/playlist.m3u8'
+                    data-track256='https://cdn.example/retro256.mp3'
+                    data-track128='https://cdn.example/retro128'
+                    data-track64='https://cdn.example/retro64'></div>
+                </body></html>";
+
+            var result = new HtmlDiscoveryParser().Parse(html, new Uri("https://radio-online.example/"));
+
+            Assert.AreEqual(1, result.Count);
+            Assert.AreEqual("Ретро FM", result[0].Name);
+            Assert.AreEqual(4, result[0].Streams.Count);
+            Assert.IsTrue(result[0].Streams.Any(stream => stream.Url.EndsWith("/retro/playlist.m3u8")));
+            Assert.IsTrue(result[0].Streams.Any(stream => stream.Url.EndsWith("/retro256.mp3")));
+            Assert.IsTrue(result[0].Streams.Any(stream => stream.Url.EndsWith("/retro128")));
+            Assert.IsTrue(result[0].Streams.Any(stream => stream.Url.EndsWith("/retro64")));
+        }
+
+        [TestMethod]
         public void HtmlParser_ExtractsPlayerConfigurationUrls()
         {
             var html = @"<html><head><title>Player</title></head><body>
@@ -118,6 +159,90 @@ namespace RadioTray.Discovery.Tests
 
         [TestMethod]
         [TestCategory("LiveDiscovery")]
+        public async Task LiveSites_DeepRadioAndKuzbassFmExposeTheirConfiguredStreams()
+        {
+            if (!string.Equals(Environment.GetEnvironmentVariable("RUN_LIVE_DISCOVERY"), "1", StringComparison.Ordinal))
+                return;
+
+            var options = new DiscoveryOptions
+            {
+                MaxPageBytes = 3 * 1024 * 1024,
+                MaxScriptBytes = 2 * 1024 * 1024,
+                MaxScriptsPerPage = 10,
+                MaxRequests = 24,
+                TimeoutSeconds = 12
+            };
+
+            using (var http = new SafeHttpDiscoveryClient(options))
+            {
+                var engine = new RadioDiscoveryEngine(http, options);
+
+                var kuzbassUri = new Uri("https://kuzbassfm.ru/");
+                var kuzbassPage = await http.GetAsync(kuzbassUri, options.MaxPageBytes, CancellationToken.None);
+                var scriptUris = new HtmlDiscoveryParser().GetScriptUris(kuzbassPage.GetText(), kuzbassPage.FinalUri);
+                Assert.IsTrue(scriptUris.Any(uri => uri.AbsoluteUri.IndexOf("/js/js.js", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Kuzbass FM: внешний js.js не найден среди script[src]. Найдено: " + string.Join(" | ", scriptUris));
+
+                var playerScriptUri = scriptUris.First(uri => uri.AbsoluteUri.IndexOf("/js/js.js", StringComparison.OrdinalIgnoreCase) >= 0);
+                var playerScript = await http.GetAsync(playerScriptUri, options.MaxScriptBytes, CancellationToken.None);
+                var parsedScript = new JavaScriptDiscoveryParser().Parse(
+                    playerScript.GetText(), playerScript.FinalUri, kuzbassPage.FinalUri, "Kuzbass FM");
+                Assert.IsTrue(parsedScript.SelectMany(item => item.Streams)
+                    .Any(stream => stream.Url.IndexOf("kuzbassfm.ru:8443/kuzbassfm", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Kuzbass FM: js.js получен, но radio_url не извлечён.");
+
+                var kuzbass = await engine.DiscoverAsync("https://kuzbassfm.ru/", CancellationToken.None);
+                Assert.IsTrue(kuzbass.Session.Candidates.SelectMany(item => item.Streams)
+                    .Any(stream => stream.Url.IndexOf("kuzbassfm.ru:8443/kuzbassfm", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Kuzbass FM: основной поток из radio_url не обнаружен. Предупреждения: " + string.Join(" | ", kuzbass.Warnings));
+
+                var deep = await engine.DiscoverAsync("https://deep.radio/", CancellationToken.None);
+                Assert.IsTrue(deep.Session.Candidates.SelectMany(item => item.Streams)
+                    .Any(stream => stream.Url.IndexOf("DEEP_RADIO.mp3", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Deep Radio: Triton Digital station ID не преобразован в адрес потока.");
+            }
+        }
+
+        [TestMethod]
+        [TestCategory("LiveDiscovery")]
+        public async Task LiveSites_RadioRecordRadioVibeAndRadioOnlineExposeTheirStreams()
+        {
+            if (!string.Equals(Environment.GetEnvironmentVariable("RUN_LIVE_DISCOVERY"), "1", StringComparison.Ordinal))
+                return;
+
+            // Проверяем реальные сайты с теми же настройками, которые использует приложение.
+            var options = new DiscoveryOptions();
+
+            using (var http = new SafeHttpDiscoveryClient(options))
+            {
+                var engine = new RadioDiscoveryEngine(http, options);
+
+                var record = await engine.DiscoverAsync("https://www.radiorecord.ru/", CancellationToken.None);
+                var recordStreams = record.Session.Candidates.SelectMany(item => item.Streams).ToList();
+                Assert.IsTrue(recordStreams.Any(stream =>
+                    stream.Url.IndexOf("rr_main96.aacp", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Radio Record: AAC+ поток не найден. Найдено: " + string.Join(" | ", recordStreams.Select(stream => stream.Url).Take(20)) +
+                    ". Предупреждения: " + string.Join(" | ", record.Warnings));
+
+                var vibe = await engine.DiscoverAsync("https://radio-vibe.com/", CancellationToken.None);
+                var vibeStreams = vibe.Session.Candidates.SelectMany(item => item.Streams).ToList();
+                Assert.IsTrue(vibeStreams.Any(stream =>
+                    stream.Url.IndexOf("h.getradio.me/spdeep/hls.m3u8", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Radio Vibe: data-station-url не извлечён. Предупреждения: " + string.Join(" | ", vibe.Warnings));
+
+                var online = await engine.DiscoverAsync("https://radio-online.ru/", CancellationToken.None);
+                var onlineStreams = online.Session.Candidates.SelectMany(item => item.Streams).ToList();
+                Assert.IsTrue(onlineStreams.Any(stream =>
+                    stream.Url.IndexOf("hls-01-retro.emgsound.ru/12/playlist.m3u8", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Radio-Online: data-track не извлечён. Предупреждения: " + string.Join(" | ", online.Warnings));
+                Assert.IsTrue(onlineStreams.Any(stream =>
+                    stream.Url.IndexOf("retro256.mp3", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Radio-Online: вариант качества data-track256 не извлечён.");
+            }
+        }
+
+        [TestMethod]
+        [TestCategory("LiveDiscovery")]
         public async Task LiveSites_ProduceDiscoveryDiagnostics()
         {
             if (!string.Equals(Environment.GetEnvironmentVariable("RUN_LIVE_DISCOVERY"), "1", StringComparison.Ordinal))
@@ -131,7 +256,10 @@ namespace RadioTray.Discovery.Tests
                 "https://www.radio.net/s/deephouse",
                 "https://deephouse.fm/",
                 "https://www.di.fm/deephouse",
-                "https://deepnovaradio.com/"
+                "https://deepnovaradio.com/",
+                "https://www.radiorecord.ru/",
+                "https://radio-vibe.com/",
+                "https://radio-online.ru/"
             };
 
             var options = new DiscoveryOptions
@@ -238,6 +366,41 @@ namespace RadioTray.Discovery.Tests
             Assert.AreEqual("Radio", result.Session.Candidates[0].Name);
             Assert.AreEqual("Radio", result.Session.Candidates[1].Name);
             Assert.AreNotEqual(result.Session.Candidates[0].Streams[0].Url, result.Session.Candidates[1].Streams[0].Url);
+        }
+
+        [TestMethod]
+        public async Task Engine_FollowsExternalScriptAndFindsConfiguredRadioUrl()
+        {
+            var root = new Uri("https://kuzbassfm.example/");
+            var script = new Uri("https://kuzbassfm.example/js/player.js");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html", "<html><head><title>Kuzbass FM</title><script src='/js/player.js'></script></head><body><div id='player'></div></body></html>");
+            fake.Add(script, "application/javascript", "var radio_url = \"https://kuzbassfm.example:8443/kuzbassfm\";");
+
+            var result = await new RadioDiscoveryEngine(fake).DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.AreEqual("Kuzbass FM", result.Session.Candidates[0].Name);
+            Assert.AreEqual("https://kuzbassfm.example:8443/kuzbassfm", result.Session.Candidates[0].Streams[0].Url);
+            Assert.AreEqual(DiscoveryMethod.PlayerConfiguration, result.Session.Candidates[0].Streams[0].Method);
+        }
+
+        [TestMethod]
+        public async Task Engine_RecognizesTritonDigitalStationConfiguration()
+        {
+            var root = new Uri("https://deep.example/");
+            var script = new Uri("https://deep.example/js/player-triton.js");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html", "<html><head><title>Deep Radio</title><script src='/js/player-triton.js'></script></head></html>");
+            fake.Add(script, "application/javascript", "player = new TDSdk({}); player.play({station: \"DEEP_RADIO\"});");
+
+            var result = await new RadioDiscoveryEngine(fake).DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.AreEqual("Deep Radio", result.Session.Candidates[0].Name);
+            Assert.AreEqual(2, result.Session.Candidates[0].Streams.Count);
+            Assert.IsTrue(result.Session.Candidates[0].Streams.Any(stream =>
+                stream.Url == "https://playerservices.streamtheworld.com/api/livestream-redirect/DEEP_RADIO.mp3"));
         }
 
         private sealed class FakeDiscoveryHttpClient : IDiscoveryHttpClient

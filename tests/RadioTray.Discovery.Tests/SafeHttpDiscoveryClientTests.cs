@@ -120,18 +120,20 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
-        public void UsesConservativeDefaultLimits()
+        public void UsesCatalogFriendlyDefaultLimits()
         {
             var options = new DiscoveryOptions();
 
-            Assert.AreEqual(2 * 1024 * 1024, options.MaxPageBytes);
-            Assert.AreEqual(512 * 1024, options.MaxPlaylistBytes);
+            Assert.AreEqual(4 * 1024 * 1024, options.MaxPageBytes);
+            Assert.AreEqual(1024 * 1024, options.MaxPlaylistBytes);
+            Assert.AreEqual(2 * 1024 * 1024, options.MaxScriptBytes);
+            Assert.AreEqual(24, options.MaxScriptsPerPage);
             Assert.AreEqual(5, options.MaxRedirects);
-            Assert.AreEqual(1, options.MaxIframeDepth);
-            Assert.AreEqual(2, options.MaxPlaylistDepth);
-            Assert.AreEqual(15, options.TimeoutSeconds);
-            Assert.AreEqual(30, options.MaxRequests);
-            Assert.AreEqual(200, options.MaxCandidates);
+            Assert.AreEqual(2, options.MaxIframeDepth);
+            Assert.AreEqual(3, options.MaxPlaylistDepth);
+            Assert.AreEqual(20, options.TimeoutSeconds);
+            Assert.AreEqual(60, options.MaxRequests);
+            Assert.AreEqual(500, options.MaxCandidates);
         }
     }
 }

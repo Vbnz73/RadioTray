@@ -275,6 +275,71 @@ namespace RadioTray.Persistence.Tests
             }
         }
 
+        [TestMethod]
+        public void RepositoryListsProfilesGenresStationsAndProfileSpecificFavorites()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var repository = new RadioLibraryRepository(database.Instance);
+                var firstProfile = new RadioTray.Core.Entities.ListenerProfile { Name = "Слушатель A" };
+                var secondProfile = new RadioTray.Core.Entities.ListenerProfile { Name = "Слушатель B" };
+                var deepGenre = new RadioTray.Core.Entities.Genre { Name = "Deep House" };
+                var rockGenre = new RadioTray.Core.Entities.Genre { Name = "Classic Rock" };
+                var deepStation = new RadioTray.Core.Entities.Station { Name = "Deep Station" };
+                var rockStation = new RadioTray.Core.Entities.Station { Name = "Rock Station" };
+
+                repository.SaveProfile(firstProfile);
+                repository.SaveProfile(secondProfile);
+                repository.SaveGenre(deepGenre);
+                repository.SaveGenre(rockGenre);
+
+                deepStation.GenreIds.Add(deepGenre.Id);
+                deepStation.AddStream(new RadioTray.Core.Entities.StreamEndpoint
+                {
+                    Url = "https://example.test/deep.mp3",
+                    Role = RadioTray.Core.Entities.StreamRole.Primary
+                });
+                rockStation.GenreIds.Add(rockGenre.Id);
+                rockStation.AddStream(new RadioTray.Core.Entities.StreamEndpoint
+                {
+                    Url = "https://example.test/rock.mp3",
+                    Role = RadioTray.Core.Entities.StreamRole.Primary
+                });
+
+                repository.SaveStation(deepStation);
+                repository.SaveStation(rockStation);
+
+                repository.SetFavorite(firstProfile.Id, deepStation.Id, true);
+                repository.SaveStationPreference(new RadioTray.Core.Entities.ProfileStationPreference
+                {
+                    ProfileId = firstProfile.Id,
+                    StationId = rockStation.Id,
+                    IsFavorite = true,
+                    IsHidden = true,
+                    Rating = 4
+                });
+                repository.SetFavorite(secondProfile.Id, rockStation.Id, true);
+
+                Assert.AreEqual(2, repository.GetProfiles().Count);
+                Assert.AreEqual(2, repository.GetGenres().Count);
+                Assert.AreEqual(deepGenre.Id, repository.FindGenreByName("deep house")?.Id);
+                Assert.AreEqual(2, repository.GetAllStations().Count);
+                Assert.AreEqual(1, repository.GetStations(firstProfile.Id, false).Count);
+                Assert.AreEqual(2, repository.GetStations(firstProfile.Id, false, true).Count);
+                Assert.AreEqual(1, repository.GetStations(firstProfile.Id, true).Count);
+                Assert.AreEqual("Deep Station", repository.GetStations(firstProfile.Id, true)[0].Name);
+                Assert.AreEqual(1, repository.GetFavoriteStations(secondProfile.Id).Count);
+                Assert.AreEqual("Rock Station", repository.GetFavoriteStations(secondProfile.Id)[0].Name);
+
+                var hiddenPreference = repository.GetStationPreference(firstProfile.Id, rockStation.Id);
+                Assert.IsNotNull(hiddenPreference);
+                Assert.IsTrue(hiddenPreference!.IsHidden);
+                Assert.IsTrue(hiddenPreference.IsFavorite);
+                Assert.AreEqual(4, hiddenPreference.Rating);
+            }
+        }
+
         private static void InsertProfile(SqliteConnection connection, string id)
         {
             using (var command = connection.CreateCommand())

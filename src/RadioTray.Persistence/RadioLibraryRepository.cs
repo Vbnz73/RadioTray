@@ -64,6 +64,34 @@ ON CONFLICT(id) DO UPDATE SET
             }
         }
 
+        public Broadcaster? FindBroadcasterByName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, name, description, website_url, logo_url FROM broadcasters WHERE name = $name COLLATE NOCASE LIMIT 1;";
+                Add(command, "$name", name.Trim());
+
+                using (var reader = command.ExecuteReader())
+                {
+                    if (!reader.Read())
+                        return null;
+
+                    return new Broadcaster
+                    {
+                        Id = Guid.Parse(reader.GetString(0)),
+                        Name = reader.GetString(1),
+                        Description = NullableString(reader, 2),
+                        WebsiteUrl = NullableString(reader, 3),
+                        LogoUrl = NullableString(reader, 4)
+                    };
+                }
+            }
+        }
+
         public void SaveGenre(Genre genre)
         {
             if (genre == null) throw new ArgumentNullException(nameof(genre));
@@ -227,7 +255,157 @@ ON CONFLICT(profile_id, station_id) DO UPDATE SET
             }
         }
 
-        public IList<Station> GetFavoriteStations(Guid profileId)
+        public IList<ListenerProfile> GetProfiles()
+        {
+            var profiles = new List<ListenerProfile>();
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, name, created_at_utc, last_used_at_utc FROM listener_profiles ORDER BY name COLLATE NOCASE;";
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        profiles.Add(new ListenerProfile
+                        {
+                            Id = Guid.Parse(reader.GetString(0)),
+                            Name = reader.GetString(1),
+                            CreatedAtUtc = ParseUtc(reader.GetString(2)),
+                            LastUsedAtUtc = reader.IsDBNull(3) ? (DateTime?)null : ParseUtc(reader.GetString(3))
+                        });
+                    }
+                }
+            }
+
+            return profiles;
+        }
+
+        public IList<Genre> GetGenres()
+        {
+            var genres = new List<Genre>();
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, name, parent_genre_id, is_system_genre FROM genres ORDER BY name COLLATE NOCASE;";
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        genres.Add(new Genre
+                        {
+                            Id = Guid.Parse(reader.GetString(0)),
+                            Name = reader.GetString(1),
+                            ParentGenreId = reader.IsDBNull(2) ? (Guid?)null : Guid.Parse(reader.GetString(2)),
+                            IsSystemGenre = reader.GetInt32(3) != 0
+                        });
+                    }
+                }
+            }
+
+            return genres;
+        }
+
+        public Genre? FindGenreByName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, name, parent_genre_id, is_system_genre FROM genres WHERE name = $name COLLATE NOCASE LIMIT 1;";
+                Add(command, "$name", name.Trim());
+
+                using (var reader = command.ExecuteReader())
+                {
+                    if (!reader.Read())
+                        return null;
+
+                    return new Genre
+                    {
+                        Id = Guid.Parse(reader.GetString(0)),
+                        Name = reader.GetString(1),
+                        ParentGenreId = reader.IsDBNull(2) ? (Guid?)null : Guid.Parse(reader.GetString(2)),
+                        IsSystemGenre = reader.GetInt32(3) != 0
+                    };
+                }
+            }
+        }
+
+        public Station? FindStationByStreamUrl(string streamUrl)
+        {
+            if (string.IsNullOrWhiteSpace(streamUrl))
+                return null;
+
+            using (var connection = _database.OpenConnection())
+            {
+                Station? station = null;
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = @"
+SELECT s.id, s.broadcaster_id, s.name, s.description, s.country_code,
+       s.language_code, s.website_url, s.logo_url
+FROM stations AS s
+INNER JOIN streams AS st ON st.station_id = s.id
+WHERE st.url = $url
+LIMIT 1;";
+                    Add(command, "$url", streamUrl.Trim());
+                    using (var reader = command.ExecuteReader())
+                    {
+                        if (reader.Read())
+                            station = ReadStation(reader);
+                    }
+                }
+
+                if (station != null)
+                    LoadStationDetails(connection, station);
+
+                return station;
+            }
+        }
+
+        public IList<Station> GetAllStations()
+        {
+            return GetStationsInternal(null, false, true);
+        }
+
+        public IList<Station> GetStations(Guid profileId, bool favoritesOnly, bool includeHidden = false)
+        {
+            return GetStationsInternal(profileId, favoritesOnly, includeHidden);
+        }
+
+        public ProfileStationPreference? GetStationPreference(Guid profileId, Guid stationId)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"
+SELECT is_favorite, is_hidden, rating, notes, preferred_stream_id
+FROM profile_station_preferences
+WHERE profile_id = $profile AND station_id = $station;";
+                Add(command, "$profile", Id(profileId));
+                Add(command, "$station", Id(stationId));
+
+                using (var reader = command.ExecuteReader())
+                {
+                    if (!reader.Read())
+                        return null;
+
+                    return new ProfileStationPreference
+                    {
+                        ProfileId = profileId,
+                        StationId = stationId,
+                        IsFavorite = reader.GetInt32(0) != 0,
+                        IsHidden = reader.GetInt32(1) != 0,
+                        Rating = reader.IsDBNull(2) ? (int?)null : reader.GetInt32(2),
+                        Notes = NullableString(reader, 3),
+                        PreferredStreamId = reader.IsDBNull(4) ? (Guid?)null : Guid.Parse(reader.GetString(4))
+                    };
+                }
+            }
+        }
+
+        private IList<Station> GetStationsInternal(Guid? profileId, bool favoritesOnly, bool includeHidden)
         {
             var stations = new List<Station>();
 
@@ -239,10 +417,14 @@ ON CONFLICT(profile_id, station_id) DO UPDATE SET
 SELECT s.id, s.broadcaster_id, s.name, s.description, s.country_code,
        s.language_code, s.website_url, s.logo_url
 FROM stations AS s
-INNER JOIN profile_station_preferences AS p ON p.station_id = s.id
-WHERE p.profile_id = $profile AND p.is_favorite = 1 AND p.is_hidden = 0
+LEFT JOIN profile_station_preferences AS p
+    ON p.station_id = s.id AND p.profile_id = $profile
+WHERE ($includeHidden = 1 OR p.is_hidden IS NULL OR p.is_hidden = 0)
+  AND ($favoritesOnly = 0 OR p.is_favorite = 1)
 ORDER BY s.name COLLATE NOCASE;";
-                    Add(command, "$profile", Id(profileId));
+                    Add(command, "$profile", profileId.HasValue ? Id(profileId.Value) : null);
+                    Add(command, "$favoritesOnly", favoritesOnly ? 1 : 0);
+                    Add(command, "$includeHidden", includeHidden ? 1 : 0);
 
                     using (var reader = command.ExecuteReader())
                     {
@@ -256,6 +438,11 @@ ORDER BY s.name COLLATE NOCASE;";
             }
 
             return stations;
+        }
+
+        public IList<Station> GetFavoriteStations(Guid profileId)
+        {
+            return GetStations(profileId, true);
         }
 
         /// <summary>Удаляет поток и предварительно снимает его как предпочтительный во всех профилях.</summary>

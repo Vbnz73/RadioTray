@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using RadioTray.Core.Discovery;
+using RadioTray.Core.Entities;
+using RadioTray.Persistence;
+
+namespace RadioTray.Application
+{
+    /// <summary>
+    /// Прикладные операции библиотеки. UI не создаёт SQL и не преобразует результаты поиска в записи БД самостоятельно.
+    /// </summary>
+    public sealed class RadioLibraryService
+    {
+        private readonly RadioLibraryRepository _repository;
+
+        public RadioLibraryService(RadioLibraryRepository repository)
+        {
+            _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        }
+
+        public IList<ListenerProfile> GetProfiles() => _repository.GetProfiles();
+        public IList<Genre> GetGenres() => _repository.GetGenres();
+        public IList<Station> GetAllStations() => _repository.GetAllStations();
+        public IList<Station> GetStations(Guid profileId, bool favoritesOnly, bool includeHidden = false) => _repository.GetStations(profileId, favoritesOnly, includeHidden);
+        public ProfileStationPreference? GetStationPreference(Guid profileId, Guid stationId) => _repository.GetStationPreference(profileId, stationId);
+        public IList<Station> GetFavoriteStations(Guid profileId) => _repository.GetFavoriteStations(profileId);
+
+        public ListenerProfile GetOrCreateDefaultProfile()
+        {
+            var profiles = _repository.GetProfiles();
+            var profile = profiles
+                .OrderByDescending(item => item.LastUsedAtUtc ?? DateTime.MinValue)
+                .FirstOrDefault();
+
+            if (profile == null)
+            {
+                profile = new ListenerProfile { Name = "Основной" };
+            }
+
+            profile.LastUsedAtUtc = DateTime.UtcNow;
+            _repository.SaveProfile(profile);
+            return profile;
+        }
+
+        public ListenerProfile CreateProfile(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Укажите название профиля.", nameof(name));
+
+            var profile = new ListenerProfile
+            {
+                Name = name.Trim(),
+                LastUsedAtUtc = DateTime.UtcNow
+            };
+            _repository.SaveProfile(profile);
+            return profile;
+        }
+
+        public void ActivateProfile(ListenerProfile profile)
+        {
+            if (profile == null) throw new ArgumentNullException(nameof(profile));
+            profile.LastUsedAtUtc = DateTime.UtcNow;
+            _repository.SaveProfile(profile);
+        }
+
+        /// <summary>
+        /// Сохраняет выбранный результат поиска. Повторно найденный поток дополняет существующую станцию,
+        /// а не создаёт вторую запись библиотеки.
+        /// </summary>
+        public Station AddDiscoveredCandidate(Guid profileId, StationCandidate candidate, bool addToFavorites)
+        {
+            if (candidate == null) throw new ArgumentNullException(nameof(candidate));
+            if (candidate.Streams.Count == 0)
+                throw new ArgumentException("У кандидата нет потоков для сохранения.", nameof(candidate));
+
+            var profileExists = _repository.GetProfiles().Any(profile => profile.Id == profileId);
+            if (!profileExists)
+                throw new InvalidOperationException("Профиль слушателя не найден.");
+
+            Station? station = null;
+            foreach (var stream in candidate.Streams)
+            {
+                station = _repository.FindStationByStreamUrl(stream.Url);
+                if (station != null)
+                    break;
+            }
+
+            if (station == null)
+            {
+                station = new Station
+                {
+                    Name = candidate.Name,
+                    Description = candidate.Description,
+                    CountryCode = candidate.CountryCode,
+                    LanguageCode = candidate.LanguageCode,
+                    WebsiteUrl = candidate.WebsiteUrl,
+                    LogoUrl = candidate.LogoUrl
+                };
+            }
+            else
+            {
+                // Новые сведения дополняют карточку, но не стирают уже заполненные поля.
+                if (string.IsNullOrWhiteSpace(station.Description)) station.Description = candidate.Description;
+                if (string.IsNullOrWhiteSpace(station.WebsiteUrl)) station.WebsiteUrl = candidate.WebsiteUrl;
+                if (string.IsNullOrWhiteSpace(station.LogoUrl)) station.LogoUrl = candidate.LogoUrl;
+                if (!string.IsNullOrWhiteSpace(candidate.Name) &&
+                    !string.Equals(station.Name, candidate.Name, StringComparison.OrdinalIgnoreCase) &&
+                    !station.AlternateNames.Contains(candidate.Name))
+                    station.AlternateNames.Add(candidate.Name);
+            }
+
+            if (station.BroadcasterId == null && !string.IsNullOrWhiteSpace(candidate.SuggestedBroadcasterName))
+            {
+                var broadcaster = _repository.FindBroadcasterByName(candidate.SuggestedBroadcasterName!);
+                if (broadcaster == null)
+                {
+                    broadcaster = new Broadcaster { Name = candidate.SuggestedBroadcasterName!.Trim() };
+                    _repository.SaveBroadcaster(broadcaster);
+                }
+                station.BroadcasterId = broadcaster.Id;
+            }
+
+            foreach (var genreName in candidate.GenreNames.Where(name => !string.IsNullOrWhiteSpace(name)))
+            {
+                var genre = _repository.FindGenreByName(genreName);
+                if (genre == null)
+                {
+                    genre = new Genre { Name = genreName!.Trim() };
+                    _repository.SaveGenre(genre);
+                }
+                station.GenreIds.Add(genre.Id);
+            }
+
+            foreach (var streamCandidate in candidate.Streams)
+            {
+                if (station.Streams.Any(stream =>
+                    string.Equals(stream.Url, streamCandidate.Url, StringComparison.Ordinal)))
+                    continue;
+
+                station.AddStream(new StreamEndpoint
+                {
+                    Url = streamCandidate.Url,
+                    Format = streamCandidate.Format,
+                    Role = station.Streams.Count == 0 ? StreamRole.Primary : StreamRole.Alternate,
+                    LastCheckStatus = streamCandidate.CheckStatus,
+                    MimeType = streamCandidate.MimeType,
+                    Codec = streamCandidate.Codec,
+                    BitrateKbps = streamCandidate.BitrateKbps
+                });
+            }
+
+            foreach (var evidence in candidate.Evidence)
+            {
+                if (string.IsNullOrWhiteSpace(evidence.SourceUrl) ||
+                    station.Sources.Any(source => string.Equals(source.PageUrl, evidence.SourceUrl, StringComparison.Ordinal)))
+                    continue;
+
+                station.AddSource(new StationSource
+                {
+                    PageUrl = evidence.SourceUrl!,
+                    Method = evidence.Method,
+                    DiscoveredAtUtc = DateTime.UtcNow
+                });
+            }
+
+            if (candidate.Evidence.Count == 0)
+            {
+                foreach (var streamCandidate in candidate.Streams)
+                {
+                    if (string.IsNullOrWhiteSpace(streamCandidate.FoundOnPageUrl) ||
+                        station.Sources.Any(source => string.Equals(source.PageUrl, streamCandidate.FoundOnPageUrl, StringComparison.Ordinal)))
+                        continue;
+
+                    station.AddSource(new StationSource
+                    {
+                        PageUrl = streamCandidate.FoundOnPageUrl!,
+                        Method = streamCandidate.Method,
+                        DiscoveredAtUtc = DateTime.UtcNow
+                    });
+                }
+            }
+
+            _repository.SaveStation(station);
+
+            if (addToFavorites)
+                _repository.SetFavorite(profileId, station.Id, true);
+
+            return station;
+        }
+
+        public void AddGenreToStation(Guid stationId, string genreName)
+        {
+            if (string.IsNullOrWhiteSpace(genreName))
+                throw new ArgumentException("Укажите название жанра.", nameof(genreName));
+
+            var station = _repository.GetAllStations().FirstOrDefault(item => item.Id == stationId);
+            if (station == null)
+                throw new InvalidOperationException("Станция не найдена.");
+
+            var genre = _repository.FindGenreByName(genreName);
+            if (genre == null)
+            {
+                genre = new Genre { Name = genreName.Trim() };
+                _repository.SaveGenre(genre);
+            }
+
+            station.GenreIds.Add(genre.Id);
+            _repository.SaveStation(station);
+        }
+
+        public void SetFavorite(Guid profileId, Guid stationId, bool isFavorite)
+        {
+            _repository.SetFavorite(profileId, stationId, isFavorite);
+        }
+
+        public void SetRating(Guid profileId, Guid stationId, int? rating)
+        {
+            var preference = _repository.GetStationPreference(profileId, stationId) ??
+                new ProfileStationPreference { ProfileId = profileId, StationId = stationId };
+            preference.Rating = rating;
+            _repository.SaveStationPreference(preference);
+        }
+
+        public void SetHidden(Guid profileId, Guid stationId, bool isHidden)
+        {
+            var preference = _repository.GetStationPreference(profileId, stationId) ??
+                new ProfileStationPreference { ProfileId = profileId, StationId = stationId };
+            preference.IsHidden = isHidden;
+            _repository.SaveStationPreference(preference);
+        }
+    }
+}
