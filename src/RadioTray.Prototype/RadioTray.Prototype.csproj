@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>RadioTray.Prototype</AssemblyName>
+    <RootNamespace>RadioTray.Prototype</RootNamespace>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
+    <PackageReference Include="LibVLCSharp.WPF" Version="3.10.2" />
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+  <Target Name="RemoveNonX64LibVLCArchitecturesAfterBuild" AfterTargets="Build">
+    <!-- Прототип собирается только x64: не копируем нативные x86 и ARM64 файлы. -->
+    <RemoveDir Directories="$(TargetDir)libvlc\win-x86;$(TargetDir)libvlc\win-arm64" />
+  </Target>
+  <Target Name="RemoveNonX64LibVLCArchitecturesAfterPublish" AfterTargets="Publish">
+    <!-- При публикации очищаем именно каталог публикации. -->
+    <RemoveDir Directories="$(PublishDir)libvlc\win-x86;$(PublishDir)libvlc\win-arm64" />
+  </Target></Project>
