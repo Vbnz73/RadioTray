@@ -35,7 +35,7 @@ namespace RadioTray.Application.Logging
         private readonly ManualResetEventSlim _flushRequested = new ManualResetEventSlim(false);
         private readonly ManualResetEventSlim _flushCompleted = new ManualResetEventSlim(false);
         private readonly object _flushSync = new object();
-        private readonly object _emergencySync = new object();
+        // Один шлюз защищает StreamWriter и операции ротации от фоновой и аварийной записи.
         private readonly object _writerSync = new object();
 
         private Thread? _worker;
@@ -219,13 +219,35 @@ namespace RadioTray.Application.Logging
 
             try
             {
-                lock (_emergencySync)
+                lock (_writerSync)
                 {
                     var directory = Path.GetDirectoryName(_path);
                     if (!string.IsNullOrEmpty(directory))
                         Directory.CreateDirectory(directory);
 
-                    File.AppendAllText(_path, line + Environment.NewLine, new UTF8Encoding(false));
+                    var emergencyLine = line + Environment.NewLine;
+                    var writer = _writer;
+                    if (writer != null)
+                    {
+                        // Пока обычный писатель открыт, используем тот же поток:
+                        // сначала сбрасываем его буфер, затем записываем и сбрасываем ошибку.
+                        writer.Flush();
+                        writer.Write(emergencyLine);
+                        writer.Flush();
+                        _currentLength += Encoding.UTF8.GetByteCount(emergencyLine);
+                    }
+                    else
+                    {
+                        // После Dispose/остановки worker отдельный append безопасен:
+                        // все операции с прежним StreamWriter уже завершены.
+                        var bytes = Encoding.UTF8.GetBytes(emergencyLine);
+                        using (var stream = new FileStream(
+                            _path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                        {
+                            stream.Write(bytes, 0, bytes.Length);
+                            stream.Flush();
+                        }
+                    }
                 }
             }
             catch
@@ -387,29 +409,34 @@ namespace RadioTray.Application.Logging
 
         private void WriteEntry(LogEntry entry)
         {
-            var writer = _writer;
-            if (!_enabled || writer == null)
+            lock (_writerSync)
             {
-                CountDisabledDrop(entry);
-                return;
+                var writer = _writer;
+                if (!_enabled || writer == null)
+                {
+                    CountDisabledDrop(entry);
+                    return;
+                }
+
+                var text = entry.ToDisplayString() + Environment.NewLine;
+                var bytes = Encoding.UTF8.GetByteCount(text);
+
+                // Ротация и сама запись выполняются под одной блокировкой:
+                // аварийная запись не сможет попасть в файл в промежутке между Close и Open.
+                if (_currentLength > 0 && _currentLength + bytes > _maxBytes)
+                    Rotate();
+
+                writer = _writer;
+                if (writer == null)
+                {
+                    CountDisabledDrop(entry);
+                    return;
+                }
+
+                writer.Write(text);
+                _currentLength += bytes;
+                Interlocked.Increment(ref _written);
             }
-
-            var text = entry.ToDisplayString() + Environment.NewLine;
-            var bytes = Encoding.UTF8.GetByteCount(text);
-
-            if (_currentLength > 0 && _currentLength + bytes > _maxBytes)
-                Rotate();
-
-            writer = _writer;
-            if (writer == null)
-            {
-                CountDisabledDrop(entry);
-                return;
-            }
-
-            writer.Write(text);
-            _currentLength += bytes;
-            Interlocked.Increment(ref _written);
         }
 
         private void Rotate()
@@ -471,17 +498,20 @@ namespace RadioTray.Application.Logging
 
         private void OpenWriter()
         {
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            _currentLength = stream.Length;
-            _writer = new StreamWriter(stream, new UTF8Encoding(false))
+            lock (_writerSync)
             {
-                AutoFlush = false
-            };
-            _lastFlushUtc = DateTime.UtcNow;
+                var directory = Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+
+                var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                _currentLength = stream.Length;
+                _writer = new StreamWriter(stream, new UTF8Encoding(false))
+                {
+                    AutoFlush = false
+                };
+                _lastFlushUtc = DateTime.UtcNow;
+            }
         }
 
         private void CloseWriter()
@@ -521,20 +551,23 @@ namespace RadioTray.Application.Logging
             if (!force && !requested && DateTime.UtcNow - _lastFlushUtc < _flushInterval)
                 return;
 
-            var writer = _writer;
-            if (writer != null)
+            lock (_writerSync)
             {
-                try
+                var writer = _writer;
+                if (writer != null)
                 {
-                    writer.Flush();
+                    try
+                    {
+                        writer.Flush();
+                    }
+                    catch (Exception ex)
+                    {
+                        DisableAfterFailure(ex);
+                    }
                 }
-                catch (Exception ex)
-                {
-                    DisableAfterFailure(ex);
-                }
-            }
 
-            _lastFlushUtc = DateTime.UtcNow;
+                _lastFlushUtc = DateTime.UtcNow;
+            }
 
             if (!requested)
                 return;

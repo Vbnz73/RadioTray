@@ -200,7 +200,7 @@ namespace RadioTray.Application.Tests
                     Assert.IsTrue(writer.Flush(TimeSpan.FromSeconds(5)), "Сброс журнала должен завершиться.");
                 }
 
-                var lines = File.ReadAllLines(path);
+                var lines = TestLogDirectory.ReadAllLinesShared(path);
                 Assert.AreEqual(25, lines.Length);
                 StringAssert.Contains(lines[0], "[INF]");
                 StringAssert.Contains(lines[24], "25");
@@ -249,7 +249,7 @@ namespace RadioTray.Application.Tests
                         writer.TryEnqueue(Entry(index));
 
                     Assert.IsTrue(writer.Flush(TimeSpan.FromSeconds(10)));
-                    Assert.AreEqual(120, File.ReadAllLines(path).Length);
+                    Assert.AreEqual(120, TestLogDirectory.ReadAllLinesShared(path).Length);
                 }
             }
         }
@@ -267,7 +267,7 @@ namespace RadioTray.Application.Tests
 
                 writer.Dispose();
 
-                Assert.AreEqual(40, File.ReadAllLines(path).Length,
+                Assert.AreEqual(40, TestLogDirectory.ReadAllLinesShared(path).Length,
                     "При остановке журнала накопленные записи должны попасть в файл.");
             }
         }
@@ -366,11 +366,29 @@ namespace RadioTray.Application.Tests
                 using (var pipeline = new LogPipeline(LogSettings.CreateDefault(), path))
                 {
                     pipeline.WriteEmergency(LogLevel.Error, "AppDomain", "аварийное завершение", null);
-                }
 
-                var text = File.ReadAllText(path);
+                    // Читаем до Dispose: аварийная запись должна пройти через уже открытый StreamWriter.
+                    var text = TestLogDirectory.ReadAllTextShared(path);
+                    StringAssert.Contains(text, "[ERR]");
+                    StringAssert.Contains(text, "аварийное завершение");
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Pipeline_EmergencyWriteWorksAfterDispose()
+        {
+            using (var scope = new TestLogDirectory())
+            {
+                var path = scope.File("prototype.log");
+                var pipeline = new LogPipeline(LogSettings.CreateDefault(), path);
+                pipeline.Dispose();
+
+                pipeline.WriteEmergency(LogLevel.Error, "AppDomain", "ошибка после закрытия", null);
+
+                var text = TestLogDirectory.ReadAllTextShared(path);
                 StringAssert.Contains(text, "[ERR]");
-                StringAssert.Contains(text, "аварийное завершение");
+                StringAssert.Contains(text, "ошибка после закрытия");
             }
         }
 

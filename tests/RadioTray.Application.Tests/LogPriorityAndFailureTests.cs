@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using RadioTray.Application.Diagnostics;
 using RadioTray.Application.Logging;
@@ -121,6 +122,33 @@ namespace RadioTray.Application.Tests
             }
         }
 
+        [TestMethod]
+        public void Writer_ConcurrentEmergencyAndQueuedWritesRemainIntact()
+        {
+            using (var scope = new TestLogDirectory())
+            {
+                var path = scope.File("prototype.log");
+                using (var writer = NewWriter(scope, queueCapacity: 1024))
+                {
+                    Parallel.For(0, 100, index =>
+                    {
+                        writer.TryEnqueue(Entry(LogLevel.Info, "обычная-" + index));
+                        writer.WriteEmergency("аварийная-" + index);
+                    });
+
+                    Assert.IsTrue(writer.Flush(TimeSpan.FromSeconds(10)),
+                        "Обычная очередь должна сброситься после конкурентных аварийных записей.");
+
+                    var text = TestLogDirectory.ReadAllTextShared(path);
+                    for (var index = 0; index < 100; index++)
+                    {
+                        StringAssert.Contains(text, "аварийная-" + index);
+                        StringAssert.Contains(text, "обычная-" + index);
+                    }
+                }
+            }
+        }
+
         // ---------- Завершение писателя ----------
 
         [TestMethod]
@@ -138,7 +166,7 @@ namespace RadioTray.Application.Tests
 
                 Assert.IsTrue(writer.IsShutdownCompleted, "При достаточном тайм-ауте поток должен завершиться.");
                 Assert.IsFalse(writer.WorkerAbandoned);
-                Assert.AreEqual(200, File.ReadAllLines(path).Length);
+                Assert.AreEqual(200, TestLogDirectory.ReadAllLinesShared(path).Length);
             }
         }
 
@@ -204,7 +232,7 @@ namespace RadioTray.Application.Tests
                     Assert.IsTrue(policy.ShutdownRequested);
                     Assert.AreEqual(1, policy.HandledCount);
 
-                    var text = File.ReadAllText(path);
+                    var text = TestLogDirectory.ReadAllTextShared(path);
                     StringAssert.Contains(text, "сбой-1");
                     StringAssert.Contains(text, "[ERR]");
                 }
@@ -228,7 +256,7 @@ namespace RadioTray.Application.Tests
                     Assert.AreEqual(1, shutdowns, "Завершение запрашивается однократно.");
                     Assert.AreEqual(2, policy.HandledCount, "Каждое исключение должно быть зарегистрировано.");
 
-                    var text = File.ReadAllText(path);
+                    var text = TestLogDirectory.ReadAllTextShared(path);
                     StringAssert.Contains(text, "сбой-1");
                     StringAssert.Contains(text, "сбой-2");
                 }
@@ -270,7 +298,7 @@ namespace RadioTray.Application.Tests
 
                     Assert.AreEqual(0, shutdowns, "Аварийная запись не управляет завершением процесса.");
                     Assert.IsFalse(policy.ShutdownRequested);
-                    StringAssert.Contains(File.ReadAllText(path), "авария");
+                    StringAssert.Contains(TestLogDirectory.ReadAllTextShared(path), "авария");
                 }
             }
         }
