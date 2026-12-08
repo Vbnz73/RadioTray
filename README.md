@@ -72,4 +72,5 @@ RadioTray должен позволять слушать интернет-рад
 - [Продуктовая архитектура и модель данных](docs/PRODUCT_ARCHITECTURE.md)
 - [Тестовая коллекция сайтов и сценариев обнаружения](docs/DISCOVERY_TEST_MATRIX.md)
 - [Проверка вариантов SQLite для локальной базы](docs/DB_PROVIDER_EVALUATION.md)
+- [Схема локальной базы данных](docs/DATABASE_SCHEMA.md)
 - [Статус реализации доменной модели и тестов](docs/IMPLEMENTATION_STATUS.md)
