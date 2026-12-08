@@ -93,8 +93,8 @@ namespace RadioTray.Prototype
         {
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Открыть RadioTray", null, (s, e) => ShowMainWindow());
-            menu.Items.Add("Слушать / продолжить", null, (s, e) => PlayCurrent());
-            menu.Items.Add("Пауза / продолжить", null, (s, e) => TogglePause());
+            menu.Items.Add("Слушать", null, (s, e) => PlayCurrent());
+            menu.Items.Add("Пауза", null, (s, e) => TogglePause());
             menu.Items.Add("Стоп", null, (s, e) => StopPlayback());
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Выход", null, (s, e) => ExitApplication());
