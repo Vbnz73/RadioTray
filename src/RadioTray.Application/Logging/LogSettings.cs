@@ -40,6 +40,9 @@ namespace RadioTray.Application.Logging
 
         public TimeSpan FlushInterval { get; set; } = TimeSpan.FromSeconds(1);
 
+        /// <summary>Сколько ждать остановки фонового писателя при закрытии журнала.</summary>
+        public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(2);
+
         /// <summary>Был ли уровень задан явно в настройках или переменной среды.</summary>
         internal bool MinimumLevelSpecified { get; set; }
 
@@ -175,6 +178,11 @@ namespace RadioTray.Application.Logging
             if (FlushInterval > TimeSpan.FromSeconds(30))
                 FlushInterval = TimeSpan.FromSeconds(30);
 
+            if (ShutdownTimeout < TimeSpan.FromMilliseconds(100))
+                ShutdownTimeout = TimeSpan.FromMilliseconds(100);
+            if (ShutdownTimeout > TimeSpan.FromSeconds(10))
+                ShutdownTimeout = TimeSpan.FromSeconds(10);
+
             if (DiagnosticsEnabled && !MinimumLevelSpecified && MinimumLevel > LogLevel.Debug)
                 MinimumLevel = LogLevel.Debug;
         }
@@ -216,6 +224,10 @@ namespace RadioTray.Application.Logging
 
                 case "flushseconds":
                     settings.FlushInterval = ParseSeconds(value, settings.FlushInterval);
+                    break;
+
+                case "shutdowntimeoutseconds":
+                    settings.ShutdownTimeout = ParseSeconds(value, settings.ShutdownTimeout);
                     break;
             }
         }

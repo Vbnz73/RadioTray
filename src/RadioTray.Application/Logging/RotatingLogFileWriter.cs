@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -9,20 +8,30 @@ using System.Threading;
 namespace RadioTray.Application.Logging
 {
     /// <summary>
-    /// Фоновый писатель файла журнала: один выделенный поток, ограниченная очередь записей,
-    /// ротация по размеру. Ни один публичный метод не выбрасывает исключений наружу:
+    /// Фоновый писатель файла журнала: один выделенный поток, ограниченная приоритетная
+    /// очередь, ротация по размеру. Ни один публичный метод не выбрасывает исключений наружу:
     /// сбой записи ошибки не должен порождать новое исключение. При первой же ошибке
     /// файловая запись отключается и фиксируется причина.
+    /// <para>
+    /// Завершение согласовано: писатель закрывается и примитивы синхронизации освобождаются
+    /// только после фактической остановки фонового потока. Если поток не успел завершиться
+    /// за отведённое время, он помечается «оставленным»: писатель и примитивы не трогаются,
+    /// поток доработает очередь и закроет файл сам в своём блоке finally.
+    /// </para>
     /// </summary>
     public sealed class RotatingLogFileWriter : IDisposable
     {
         private const int MaximumEmergencyLineBytes = 64 * 1024;
+        private static readonly TimeSpan DefaultShutdownTimeout = TimeSpan.FromSeconds(2);
+        private const int WorkerWaitMilliseconds = 50;
 
         private readonly string _path;
         private readonly long _maxBytes;
         private readonly int _maxRotatedFiles;
         private readonly TimeSpan _flushInterval;
-        private readonly BlockingCollection<LogEntry> _queue;
+        private readonly TimeSpan _shutdownTimeout;
+        private readonly PrioritizedLogQueue _queue;
+        private readonly AutoResetEvent _signal = new AutoResetEvent(false);
         private readonly ManualResetEventSlim _flushRequested = new ManualResetEventSlim(false);
         private readonly ManualResetEventSlim _flushCompleted = new ManualResetEventSlim(false);
         private readonly object _flushSync = new object();
@@ -36,9 +45,13 @@ namespace RadioTray.Application.Logging
         private volatile bool _enabled = true;
         private volatile bool _shutdownRequested;
         private volatile bool _disposed;
+        private volatile bool _workerAbandoned;
+        private volatile bool _shutdownCompleted;
         private bool _failureReported;
+        private bool _abandonReported;
         private long _written;
-        private long _dropped;
+        private long _disabledDrops;
+        private long _disabledImportantDrops;
         private string? _failure;
 
         public RotatingLogFileWriter(
@@ -46,7 +59,8 @@ namespace RadioTray.Application.Logging
             long maxBytes,
             int maxRotatedFiles,
             int queueCapacity,
-            TimeSpan flushInterval)
+            TimeSpan flushInterval,
+            TimeSpan shutdownTimeout = default(TimeSpan))
         {
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("Не задан путь к файлу журнала.", nameof(path));
@@ -57,7 +71,10 @@ namespace RadioTray.Application.Logging
             _flushInterval = flushInterval < TimeSpan.FromMilliseconds(50)
                 ? TimeSpan.FromMilliseconds(50)
                 : flushInterval;
-            _queue = new BlockingCollection<LogEntry>(Math.Max(16, queueCapacity));
+            _shutdownTimeout = shutdownTimeout <= TimeSpan.Zero
+                ? DefaultShutdownTimeout
+                : shutdownTimeout;
+            _queue = new PrioritizedLogQueue(Math.Max(16, queueCapacity));
 
             try
             {
@@ -73,6 +90,7 @@ namespace RadioTray.Application.Logging
             {
                 _enabled = false;
                 _failure = ex.Message;
+                _shutdownCompleted = true;
                 ReportFailureOnce(ex);
             }
         }
@@ -99,13 +117,46 @@ namespace RadioTray.Application.Logging
             get { return Interlocked.Read(ref _written); }
         }
 
-        /// <summary>Сколько записей не попало в файл из-за переполнения очереди или отказа записи.</summary>
+        /// <summary>Сколько записей не попало в файл.</summary>
         public long DroppedCount
         {
-            get { return Interlocked.Read(ref _dropped); }
+            get { return _queue.DroppedCount + Interlocked.Read(ref _disabledDrops); }
         }
 
-        /// <summary>Ставит запись в очередь файловой записи. Не блокирует вызывающий поток.</summary>
+        /// <summary>Сколько важных записей (предупреждения и ошибки) не попало в файл.</summary>
+        public long DroppedImportantCount
+        {
+            get { return _queue.DroppedImportantCount + Interlocked.Read(ref _disabledImportantDrops); }
+        }
+
+        /// <summary>Сколько диагностических записей не попало в файл.</summary>
+        public long DroppedDiagnosticCount
+        {
+            get { return _queue.DroppedDiagnosticCount + (DroppedCount - DroppedImportantCount); }
+        }
+
+        /// <summary>Текущее число записей, ожидающих записи.</summary>
+        public int PendingCount
+        {
+            get { return _queue.Count; }
+        }
+
+        /// <summary>Фоновый поток завершился штатно и писатель закрыт.</summary>
+        public bool IsShutdownCompleted
+        {
+            get { return _shutdownCompleted; }
+        }
+
+        /// <summary>Фоновый поток не успел завершиться за отведённое время и был оставлен.</summary>
+        public bool WorkerAbandoned
+        {
+            get { return _workerAbandoned; }
+        }
+
+        /// <summary>
+        /// Ставит запись в очередь файловой записи. Не блокирует вызывающий поток:
+        /// при переполнении вытесняется старейшая диагностическая запись.
+        /// </summary>
         public bool TryEnqueue(LogEntry entry)
         {
             if (entry == null)
@@ -113,31 +164,24 @@ namespace RadioTray.Application.Logging
 
             if (!_enabled || _disposed)
             {
-                Interlocked.Increment(ref _dropped);
+                CountDisabledDrop(entry);
                 return false;
             }
 
-            try
-            {
-                if (_queue.TryAdd(entry))
-                    return true;
-            }
-            catch
-            {
-                // Коллекция могла быть завершена во время остановки приложения.
-            }
+            var stored = _queue.TryEnqueue(entry);
+            if (stored)
+                Signal();
 
-            Interlocked.Increment(ref _dropped);
-            return false;
+            return stored;
         }
 
         /// <summary>
         /// Ожидает, пока все записи из очереди будут записаны и сброшены на диск.
-        /// Возвращает <c>false</c>, если дождаться не удалось или запись отключена.
+        /// Возвращает <c>false</c>, если запись отключена, писатель остановлен или не отвечает.
         /// </summary>
         public bool Flush(TimeSpan timeout)
         {
-            if (_disposed || !_enabled || _worker == null)
+            if (_disposed || !_enabled || _worker == null || _workerAbandoned)
                 return false;
 
             if (timeout <= TimeSpan.Zero)
@@ -151,6 +195,7 @@ namespace RadioTray.Application.Logging
                     _flushRequested.Set();
                 }
 
+                Signal();
                 return _flushCompleted.Wait(timeout);
             }
             catch
@@ -160,8 +205,8 @@ namespace RadioTray.Application.Logging
         }
 
         /// <summary>
-        /// Синхронная запись в обход очереди — только для аварийного завершения процесса,
-        /// когда ждать фоновый поток нельзя. Работает один раз и не выбрасывает исключений.
+        /// Синхронная запись в обход очереди — для аварийного завершения процесса,
+        /// когда ждать фоновый поток нельзя. Не выбрасывает исключений.
         /// </summary>
         public void WriteEmergency(string text)
         {
@@ -195,30 +240,36 @@ namespace RadioTray.Application.Logging
                 return;
 
             _disposed = true;
-
-            try
-            {
-                _queue.CompleteAdding();
-            }
-            catch
-            {
-                // Игнорируем: остановка уже начата.
-            }
-
             _shutdownRequested = true;
+            Signal();
 
-            try
+            var worker = _worker;
+            var joined = true;
+
+            if (worker != null)
             {
-                var worker = _worker;
-                if (worker != null && worker.IsAlive)
-                    worker.Join(TimeSpan.FromSeconds(5));
-            }
-            catch
-            {
-                // Поток мог уже завершиться.
+                try
+                {
+                    joined = worker.Join(_shutdownTimeout);
+                }
+                catch
+                {
+                    joined = false;
+                }
             }
 
             _worker = null;
+
+            if (!joined)
+            {
+                // Поток ещё работает: закрывать писатель и освобождать примитивы нельзя,
+                // иначе возникает гонка. Поток сам закроет файл в блоке finally.
+                _workerAbandoned = true;
+                ReportAbandonOnce();
+                return;
+            }
+
+            _shutdownCompleted = true;
 
             try
             {
@@ -233,11 +284,23 @@ namespace RadioTray.Application.Logging
             {
                 _flushRequested.Dispose();
                 _flushCompleted.Dispose();
-                _queue.Dispose();
+                _signal.Dispose();
             }
             catch
             {
                 // Освобождение примитивов синхронизации не критично при выходе.
+            }
+        }
+
+        private void Signal()
+        {
+            try
+            {
+                _signal.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Писатель уже остановлен.
             }
         }
 
@@ -247,41 +310,36 @@ namespace RadioTray.Application.Logging
             {
                 while (true)
                 {
-                    var taken = false;
-                    LogEntry? entry = null;
+                    LogEntry? entry;
+                    while (_queue.TryDequeue(out entry))
+                    {
+                        if (entry != null)
+                            WriteEntrySafely(entry);
+                    }
+
+                    FlushIfDue(false);
+
+                    if (_shutdownRequested && _queue.IsEmpty)
+                        break;
 
                     try
                     {
-                        taken = _queue.TryTake(out entry, 50);
+                        _signal.WaitOne(WorkerWaitMilliseconds);
                     }
                     catch (ObjectDisposedException)
                     {
                         break;
                     }
-                    catch (InvalidOperationException)
-                    {
-                        break;
-                    }
-
-                    if (taken && entry != null)
-                    {
-                        try
-                        {
-                            WriteEntry(entry);
-                        }
-                        catch (Exception ex)
-                        {
-                            DisableAfterFailure(ex);
-                        }
-                    }
-
-                    FlushIfDue(false);
-
-                    if (_shutdownRequested && _queue.Count == 0)
-                        break;
                 }
 
-                DrainRemaining();
+                // Условие выхода гарантирует пустую очередь, но дочитываем на всякий случай.
+                LogEntry? rest;
+                while (_queue.TryDequeue(out rest))
+                {
+                    if (rest != null)
+                        WriteEntrySafely(rest);
+                }
+
                 FlushIfDue(true);
             }
             catch (Exception ex)
@@ -299,6 +357,8 @@ namespace RadioTray.Application.Logging
                     // Ничего сделать нельзя, файл уже недоступен.
                 }
 
+                _shutdownCompleted = true;
+
                 try
                 {
                     lock (_flushSync)
@@ -306,30 +366,22 @@ namespace RadioTray.Application.Logging
                         _flushCompleted.Set();
                     }
                 }
-                catch
+                catch (ObjectDisposedException)
                 {
-                    // Примитив мог быть освобождён при выходе.
+                    // Примитив освобождён — ожидающие уже получили отказ по тайм-ауту.
                 }
             }
         }
 
-        private void DrainRemaining()
+        private void WriteEntrySafely(LogEntry entry)
         {
-            LogEntry? entry;
-            while (_queue.TryTake(out entry))
+            try
             {
-                if (entry == null)
-                    continue;
-
-                try
-                {
-                    WriteEntry(entry);
-                }
-                catch (Exception ex)
-                {
-                    DisableAfterFailure(ex);
-                    return;
-                }
+                WriteEntry(entry);
+            }
+            catch (Exception ex)
+            {
+                DisableAfterFailure(ex);
             }
         }
 
@@ -337,7 +389,10 @@ namespace RadioTray.Application.Logging
         {
             var writer = _writer;
             if (!_enabled || writer == null)
+            {
+                CountDisabledDrop(entry);
                 return;
+            }
 
             var text = entry.ToDisplayString() + Environment.NewLine;
             var bytes = Encoding.UTF8.GetByteCount(text);
@@ -347,7 +402,10 @@ namespace RadioTray.Application.Logging
 
             writer = _writer;
             if (writer == null)
+            {
+                CountDisabledDrop(entry);
                 return;
+            }
 
             writer.Write(text);
             _currentLength += bytes;
@@ -459,7 +517,7 @@ namespace RadioTray.Application.Logging
         {
             // Запрос сброса удовлетворяется только после того, как очередь опустела:
             // иначе Flush() вернулся бы, не записав все ожидающие строки.
-            var requested = _flushRequested.IsSet && _queue.Count == 0;
+            var requested = _flushRequested.IsSet && _queue.IsEmpty;
             if (!force && !requested && DateTime.UtcNow - _lastFlushUtc < _flushInterval)
                 return;
 
@@ -481,6 +539,11 @@ namespace RadioTray.Application.Logging
             if (!requested)
                 return;
 
+            CompleteFlushRequest();
+        }
+
+        private void CompleteFlushRequest()
+        {
             try
             {
                 lock (_flushSync)
@@ -489,10 +552,17 @@ namespace RadioTray.Application.Logging
                     _flushCompleted.Set();
                 }
             }
-            catch
+            catch (ObjectDisposedException)
             {
-                // Примитив мог быть освобождён при выходе.
+                // Примитив освобождён при выходе.
             }
+        }
+
+        private void CountDisabledDrop(LogEntry entry)
+        {
+            Interlocked.Increment(ref _disabledDrops);
+            if (PrioritizedLogQueue.IsImportant(entry.Level))
+                Interlocked.Increment(ref _disabledImportantDrops);
         }
 
         private void DisableAfterFailure(Exception ex)
@@ -500,7 +570,6 @@ namespace RadioTray.Application.Logging
             _enabled = false;
             _failure = ex.Message;
             ReportFailureOnce(ex);
-            Interlocked.Increment(ref _dropped);
 
             try
             {
@@ -510,9 +579,9 @@ namespace RadioTray.Application.Logging
                     _flushCompleted.Set();
                 }
             }
-            catch
+            catch (ObjectDisposedException)
             {
-                // Игнорируем: примитив уже освобождён.
+                // Примитив уже освобождён.
             }
         }
 
@@ -532,6 +601,26 @@ namespace RadioTray.Application.Logging
             catch
             {
                 // Даже Trace может быть недоступен.
+            }
+        }
+
+        private void ReportAbandonOnce()
+        {
+            if (_abandonReported)
+                return;
+
+            _abandonReported = true;
+
+            try
+            {
+                Trace.WriteLine(
+                    "RadioTray: фоновый писатель журнала не завершился за " +
+                    _shutdownTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture) +
+                    " с и оставлен работать до завершения процесса.");
+            }
+            catch
+            {
+                // Trace может быть недоступен.
             }
         }
     }

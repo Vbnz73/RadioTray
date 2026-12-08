@@ -31,7 +31,8 @@ namespace RadioTray.Application.Logging
                 Settings.MaxFileBytes,
                 Settings.MaxRotatedFiles,
                 Settings.FileQueueCapacity,
-                Settings.FlushInterval);
+                Settings.FlushInterval,
+                Settings.ShutdownTimeout);
         }
 
         public LogSettings Settings { get; }
@@ -63,6 +64,30 @@ namespace RadioTray.Application.Logging
                     dropped += _fileWriter.DroppedCount;
                 return dropped;
             }
+        }
+
+        /// <summary>Сколько важных записей (предупреждения и ошибки) не попало в файл.</summary>
+        public long DroppedImportantCount
+        {
+            get { return _fileWriter == null ? 0 : _fileWriter.DroppedImportantCount; }
+        }
+
+        /// <summary>Сколько диагностических записей не попало в файл.</summary>
+        public long DroppedDiagnosticCount
+        {
+            get { return _fileWriter == null ? 0 : _fileWriter.DroppedDiagnosticCount; }
+        }
+
+        /// <summary>Завершился ли фоновый писатель файла штатно.</summary>
+        public bool IsShutdownCompleted
+        {
+            get { return _fileWriter == null || _fileWriter.IsShutdownCompleted; }
+        }
+
+        /// <summary>Был ли фоновый писатель оставлен из-за превышения времени ожидания при закрытии.</summary>
+        public bool WorkerAbandoned
+        {
+            get { return _fileWriter != null && _fileWriter.WorkerAbandoned; }
         }
 
         public static string GetDefaultLogDirectory()
@@ -192,7 +217,9 @@ namespace RadioTray.Application.Logging
 
             try
             {
-                _fileWriter?.Flush(TimeSpan.FromSeconds(2));
+                // Бюджет закрытия задаётся теми же настройками, что и ожидание остановки писателя:
+                // сброс и остановка вместе не превышают двух таких интервалов.
+                _fileWriter?.Flush(Settings.ShutdownTimeout);
             }
             catch
             {

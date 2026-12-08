@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using RadioTray.Application.Diagnostics;
 using RadioTray.Application.Logging;
 
 namespace RadioTray.Prototype
@@ -10,11 +11,13 @@ namespace RadioTray.Prototype
     public partial class App : System.Windows.Application
     {
         private LogPipeline _log;
+        private FatalExceptionPolicy _fatalPolicy;
 
         private void App_Startup(object sender, StartupEventArgs e)
         {
             // Журнал создаётся до окна: ошибки запуска тоже должны попадать в файл.
             _log = CreateLogPipeline();
+            _fatalPolicy = new FatalExceptionPolicy(_log, RequestSafeShutdown, NotifyFatalError);
             InstallExceptionHandlers();
 
             _log.Write(
@@ -58,37 +61,106 @@ namespace RadioTray.Prototype
 
         private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
-            // Ошибка в обработчике интерфейса не должна закрывать плеер: фиксируем и продолжаем.
-            LogFailure("UI", "Необработанное исключение в потоке интерфейса", e.Exception);
-            e.Handled = true;
+            // Ошибка не подавляется: приложение не продолжает работу в неизвестном состоянии.
+            // Политика записывает исключение напрямую в файл и запрашивает штатное завершение.
+            if (_fatalPolicy != null)
+            {
+                _fatalPolicy.Handle("UI", "Необработанное исключение в потоке интерфейса", e.Exception);
+
+                // Диалог WPF подавляется только потому, что приложение уже завершается
+                // управляемо и показывает собственное уведомление.
+                e.Handled = _fatalPolicy.ShouldSuppressFrameworkDialog;
+            }
+            else
+            {
+                // Политика недоступна (сбой на самом раннем этапе запуска): завершение
+                // всё равно запрашивается, работа с неизвестным состоянием не продолжается.
+                LogFailure("UI", "Необработанное исключение в потоке интерфейса", e.Exception);
+                RequestSafeShutdown();
+                e.Handled = true;
+            }
         }
 
         private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
-            LogFailure("AppDomain", "Необработанное исключение, процесс завершается", e.ExceptionObject as Exception);
+            var exception = e.ExceptionObject as Exception;
 
-            // Процесс завершается: фоновый поток может не успеть, пишем синхронно.
-            try
-            {
-                _log?.Flush(TimeSpan.FromSeconds(1));
-            }
-            catch
-            {
-                // Ничего сделать нельзя.
-            }
+            // Процесс уже завершается: пишем аварийным путём напрямую в файл,
+            // не полагаясь на фоновую очередь и не пытаясь ничего flush-ить.
+            if (_fatalPolicy != null)
+                _fatalPolicy.LogEmergency(
+                    "AppDomain",
+                    "Необработанное критическое исключение, процесс завершается",
+                    exception);
+            else
+                LogFailure("AppDomain", "Необработанное критическое исключение, процесс завершается", exception);
         }
 
         private void OnUnobservedTaskException(
             object sender,
             System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
         {
+            // Необработанная задача не разрушает состояние процесса: регистрируем и наблюдаем.
             LogFailure("Task", "Необработанное исключение в задаче", e.Exception);
             e.SetObserved();
         }
 
+        /// <summary>Штатное завершение: закрытие окон, сохранение журнала, код выхода 1.</summary>
+        private void RequestSafeShutdown()
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+                {
+                    try
+                    {
+                        Shutdown(1);
+                    }
+                    catch
+                    {
+                        // Окно могло быть уже закрыто.
+                    }
+                }));
+            }
+            catch
+            {
+                try
+                {
+                    Shutdown(1);
+                }
+                catch
+                {
+                    // Даже в этом случае завершаем процесс штатным для WPF способом.
+                }
+            }
+        }
+
+        /// <summary>Однократное уведомление пользователя о критической ошибке. Не выбрасывает исключений.</summary>
+        private void NotifyFatalError(Exception exception)
+        {
+            try
+            {
+                var details = exception == null ? string.Empty : exception.Message;
+                var logPath = _log == null ? "журнал недоступен" : _log.LogFilePath;
+
+                MessageBox.Show(
+                    "RadioTray столкнулся с критической ошибкой и будет закрыт." +
+                    (string.IsNullOrWhiteSpace(details) ? string.Empty : Environment.NewLine + Environment.NewLine + details) +
+                    Environment.NewLine + Environment.NewLine + "Подробности сохранены в журнале:" +
+                    Environment.NewLine + logPath,
+                    "RadioTray — критическая ошибка",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch
+            {
+                // Уведомление не должно мешать завершению.
+            }
+        }
+
         /// <summary>
-        /// Запись ошибки не должна сама выбрасывать исключения: всё обёрнуто,
-        /// при сбое журнала остаётся только Trace.
+        /// Резервный путь записи (когда политика недоступна) и регистрация нефатальных ошибок.
+        /// Не выбрасывает исключений.
         /// </summary>
         private void LogFailure(string source, string context, Exception exception)
         {
@@ -118,15 +190,8 @@ namespace RadioTray.Prototype
         {
             try
             {
-                _log?.Flush(TimeSpan.FromSeconds(2));
-            }
-            catch
-            {
-                // Сброс журнала не должен мешать выходу.
-            }
-
-            try
-            {
+                // Dispose сам делает ограниченный сброс и останавливает писатель:
+                // повторный Flush здесь только удвоил бы ожидание при выходе.
                 _log?.Dispose();
             }
             catch
@@ -135,6 +200,7 @@ namespace RadioTray.Prototype
             }
 
             _log = null;
+            _fatalPolicy = null;
             base.OnExit(e);
         }
     }

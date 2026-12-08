@@ -81,7 +81,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Settings_ParsesDiagnosticsFile()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "diagnostics.txt");
                 File.WriteAllLines(path, new[]
@@ -149,6 +149,28 @@ namespace RadioTray.Application.Tests
         }
 
         [TestMethod]
+        public void Settings_ShutdownTimeoutIsParsedAndBounded()
+        {
+            var settings = LogSettings.CreateDefault();
+            Assert.AreEqual(TimeSpan.FromSeconds(2), settings.ShutdownTimeout,
+                "По умолчанию ожидание остановки писателя ограничено двумя секундами.");
+
+            LogSettings.ApplyLines(settings, new[] { "shutdowntimeoutseconds=5" });
+            settings.Normalize();
+            Assert.AreEqual(TimeSpan.FromSeconds(5), settings.ShutdownTimeout);
+
+            LogSettings.ApplyLines(settings, new[] { "shutdowntimeoutseconds=0.001" });
+            settings.Normalize();
+            Assert.AreEqual(TimeSpan.FromMilliseconds(100), settings.ShutdownTimeout,
+                "Слишком малое значение поднимается до нижней границы.");
+
+            LogSettings.ApplyLines(settings, new[] { "shutdowntimeoutseconds=600" });
+            settings.Normalize();
+            Assert.AreEqual(TimeSpan.FromSeconds(10), settings.ShutdownTimeout,
+                "Слишком большое значение снижается до верхней границы, иначе выход мог бы зависнуть.");
+        }
+
+        [TestMethod]
         public void Entry_FormatContainsLevelSourceAndMessage()
         {
             var entry = new LogEntry(
@@ -167,7 +189,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Writer_WritesEntriesToFile()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "prototype.log");
                 using (var writer = NewWriter(path))
@@ -188,7 +210,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Writer_RotatesAndLimitsFileCount()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "prototype.log");
                 var message = new string('x', 1000);
@@ -218,7 +240,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Writer_FlushWaitsForPendingEntries()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "prototype.log");
                 using (var writer = NewWriter(path))
@@ -235,7 +257,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Writer_DisposeFlushesRemainingEntries()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "prototype.log");
                 var writer = NewWriter(path);
@@ -253,7 +275,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Writer_DisabledOnUnavailablePathWithoutExceptions()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var blocker = Path.Combine(scope.Path, "blocker");
                 File.WriteAllText(blocker, "этот файл мешает создать каталог");
@@ -279,7 +301,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Pipeline_FiltersEntriesBelowMinimumLevel()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var settings = LogSettings.CreateDefault();
                 settings.MinimumLevel = LogLevel.Info;
@@ -302,7 +324,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Pipeline_TakeBatchIsBounded()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var settings = LogSettings.CreateDefault();
                 settings.VisualBatchSize = 5;
@@ -321,7 +343,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Pipeline_WriteNeverThrowsAfterDispose()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var pipeline = new LogPipeline(LogSettings.CreateDefault(), Path.Combine(scope.Path, "prototype.log"));
                 pipeline.Dispose();
@@ -337,7 +359,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Pipeline_EmergencyWriteReachesFile()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var path = Path.Combine(scope.Path, "prototype.log");
 
@@ -355,7 +377,7 @@ namespace RadioTray.Application.Tests
         [TestMethod]
         public void Pipeline_ReportsDroppedCountFromBoundedBuffer()
         {
-            using (var scope = new TemporaryLogDirectory())
+            using (var scope = new TestLogDirectory())
             {
                 var settings = LogSettings.CreateDefault();
                 settings.VisualCapacity = 256;
@@ -377,7 +399,8 @@ namespace RadioTray.Application.Tests
                 maxBytes: 4 * 1024 * 1024,
                 maxRotatedFiles: 3,
                 queueCapacity: 4096,
-                flushInterval: TimeSpan.FromMilliseconds(50));
+                flushInterval: TimeSpan.FromMilliseconds(50),
+                shutdownTimeout: TimeSpan.FromSeconds(5));
         }
 
         private static LogEntry Entry(int index)
@@ -387,40 +410,6 @@ namespace RadioTray.Application.Tests
                 LogLevel.Info,
                 "test",
                 index.ToString());
-        }
-
-        private sealed class TemporaryLogDirectory : IDisposable
-        {
-            public TemporaryLogDirectory()
-            {
-                Path = System.IO.Path.Combine(
-                    System.IO.Path.GetTempPath(),
-                    "radiotray-log-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(Path);
-            }
-
-            public string Path { get; }
-
-            public void Dispose()
-            {
-                for (var attempt = 0; attempt < 3; attempt++)
-                {
-                    try
-                    {
-                        if (Directory.Exists(Path))
-                            Directory.Delete(Path, true);
-                        return;
-                    }
-                    catch (IOException)
-                    {
-                        Thread.Sleep(50);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        Thread.Sleep(50);
-                    }
-                }
-            }
         }
 
         /// <summary>Временно задаёт (или очищает) переменную среды диагностического режима.</summary>
