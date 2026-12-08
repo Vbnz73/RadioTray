@@ -1,8 +1,10 @@
 using LibVLCSharp.Shared;
 using RadioTray.Application;
+using RadioTray.Application.Logging;
 using RadioTray.Discovery;
 using RadioTray.Persistence;
 using System;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -10,6 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Threading;
 using System.Threading.Tasks;
 using Forms = System.Windows.Forms;
+using AppLogLevel = RadioTray.Application.Logging.LogLevel;
 
 namespace RadioTray.Prototype
 {
@@ -23,21 +26,24 @@ namespace RadioTray.Prototype
         private bool _ownsTrayAppIcon;
         private bool _allowExit;
         private bool _initialized;
-        private string _logPath;
         private RadioLibraryService _libraryService;
         private StationDiscoveryService _discoveryService;
         private SafeHttpDiscoveryClient _discoveryHttpClient;
-        private readonly object _logSync = new object();
+        // Журнал: запись не блокирует поток интерфейса, окно обновляется пакетами по таймеру.
+        private readonly LogPipeline _log;
+        private readonly LogSettings _logSettings;
+        private DispatcherTimer _logTimer;
         // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
         private int _playbackRequestId;
 
-        public MainWindow()
+        public MainWindow(LogPipeline logPipeline)
         {
+            _log = logPipeline ?? throw new ArgumentNullException(nameof(logPipeline));
+            _logSettings = logPipeline.Settings;
             InitializeComponent();
-            _logPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RadioTray", "prototype.log");
+            InitializeLogTimer();
             InitializeTray();
-
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -79,7 +85,7 @@ namespace RadioTray.Prototype
             }
             catch (Exception ex)
             {
-                WriteLog("Не удалось инициализировать библиотеку: " + ex);
+                WriteLog(AppLogLevel.Error, "Library", "Не удалось инициализировать библиотеку: " + ex);
                 SetStatus("Плеер работает, библиотека недоступна");
             }
         }
@@ -140,7 +146,9 @@ namespace RadioTray.Prototype
                 var initializedLibVlc = await Task.Run(() =>
                 {
                     LibVLCSharp.Shared.Core.Initialize();
-                    return new LibVLC(true, "--no-video");
+                    // Подробный журнал LibVLC включается только в диагностическом режиме:
+                    // иначе на длинном воспроизведении поток сообщений перегружает интерфейс.
+                    return new LibVLC(_logSettings.DiagnosticsEnabled, "--no-video");
                 });
 
                 // Если пользователь успел завершить приложение во время загрузки,
@@ -154,10 +162,7 @@ namespace RadioTray.Prototype
                 _libVlc = initializedLibVlc;
                 _mediaPlayer = new MediaPlayer(_libVlc);
 
-                _libVlc.Log += (sender, args) =>
-                {
-                    WriteLog(string.Format("[{0}] {1}: {2}", args.Level, args.Module, args.Message));
-                };
+                _libVlc.Log += OnLibVlcLog;
 
                 _mediaPlayer.Playing += (sender, args) => SetStatus("Воспроизведение");
                 _mediaPlayer.Paused += (sender, args) => SetStatus("Пауза");
@@ -166,7 +171,7 @@ namespace RadioTray.Prototype
                 _mediaPlayer.EncounteredError += (sender, args) =>
                 {
                     SetStatus("Ошибка воспроизведения — см. диагностику");
-                    WriteLog("LibVLC сообщил об ошибке воспроизведения.");
+                    WriteLog(AppLogLevel.Warning, "LibVLC", "LibVLC сообщил об ошибке воспроизведения.");
                 };
 
                 _mediaPlayer.Volume = (int)VolumeSlider.Value;
@@ -180,7 +185,7 @@ namespace RadioTray.Prototype
                     return;
 
                 SetStatus("Не удалось запустить LibVLC");
-                WriteLog("Ошибка инициализации: " + ex);
+                WriteLog(AppLogLevel.Error, "LibVLC", "Ошибка инициализации: " + ex);
                 MessageBox.Show("Не удалось загрузить аудиодвижок LibVLC.\n\n" + ex.Message,
                     "RadioTray — ошибка запуска", MessageBoxButton.OK, MessageBoxImage.Error);
             }
@@ -211,7 +216,7 @@ namespace RadioTray.Prototype
                 }
                 catch (Exception ex)
                 {
-                    WriteLog("Не удалось установить значок окна: " + ex.Message);
+                    WriteLog(AppLogLevel.Warning, "UI", "Не удалось установить значок окна: " + ex.Message);
                 }
             }
 
@@ -333,7 +338,7 @@ namespace RadioTray.Prototype
             {
                 if (requestId == Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
                     SetStatus("Ошибка запуска потока");
-                WriteLog("Ошибка Play: " + ex);
+                WriteLog(AppLogLevel.Error, "Playback", "Ошибка Play: " + ex);
             }
         }
 
@@ -370,7 +375,7 @@ namespace RadioTray.Prototype
             }
             catch (Exception ex)
             {
-                WriteLog("Ошибка остановки: " + ex);
+                WriteLog(AppLogLevel.Error, "Playback", "Ошибка остановки: " + ex);
             }
         }
 
@@ -436,6 +441,31 @@ namespace RadioTray.Prototype
 
         private void Cleanup()
         {
+            // 1. Останавливаем обновление окна и отписываемся от журнала LibVLC,
+            //    чтобы при освобождении нативного движка не пришли новые записи.
+            try
+            {
+                if (_logTimer != null)
+                {
+                    _logTimer.Stop();
+                    _logTimer = null;
+                }
+            }
+            catch
+            {
+                // Таймер мог быть уже остановлен.
+            }
+
+            try
+            {
+                if (_libVlc != null)
+                    _libVlc.Log -= OnLibVlcLog;
+            }
+            catch
+            {
+                // Отписка не должна мешать освобождению ресурсов.
+            }
+
             try
             {
                 if (_mediaPlayer != null)
@@ -459,7 +489,7 @@ namespace RadioTray.Prototype
             }
             catch (Exception ex)
             {
-                WriteLog("Ошибка освобождения ресурсов: " + ex.Message);
+                WriteLog(AppLogLevel.Error, "Playback", "Ошибка освобождения ресурсов: " + ex.Message);
             }
 
             if (_discoveryHttpClient != null)
@@ -481,6 +511,28 @@ namespace RadioTray.Prototype
                 _trayAppIcon = null;
                 _ownsTrayAppIcon = false;
             }
+
+            WriteLog("Журнал: окно закрывается, последние записи сбрасываются на диск.");
+
+            // 2. Дописываем накопленное в окно и на диск: фоновая очередь не должна
+            //    потерять последние строки при выходе.
+            try
+            {
+                PumpLog();
+            }
+            catch
+            {
+                // Окно уже может быть недоступно.
+            }
+
+            try
+            {
+                _log.Flush(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+                // Сброс не критичен: фоновая запись отключится сама.
+            }
         }
 
         private void SetStatus(string value)
@@ -493,40 +545,103 @@ namespace RadioTray.Prototype
             }), DispatcherPriority.Background);
         }
 
-        private void WriteLog(string value)
+        private void InitializeLogTimer()
         {
-            if (!Dispatcher.CheckAccess())
+            // Пакетная перерисовка журнала: один таймер вместо Dispatcher-вызова на каждую строку.
+            _logTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
             {
-                Dispatcher.BeginInvoke(new Action(() => WriteLog(value)));
-                return;
-            }
+                Interval = TimeSpan.FromMilliseconds(250)
+            };
+            _logTimer.Tick += (sender, args) => PumpLog();
+            _logTimer.Start();
+        }
 
-            if (LogTextBox == null)
-                return;
-
-            var line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + value + Environment.NewLine;
-            LogTextBox.AppendText(line);
+        /// <summary>
+        /// Колбэк LibVLC. Выполняется в нативном потоке: только фильтрация и постановка
+        /// в очередь, без обращения к элементам интерфейса.
+        /// </summary>
+        private void OnLibVlcLog(object sender, LogEventArgs args)
+        {
             try
             {
-                lock (_logSync)
-                {
-                    var folder = System.IO.Path.GetDirectoryName(_logPath);
-                    System.IO.Directory.CreateDirectory(folder);
-                    System.IO.File.AppendAllText(_logPath, line);
-                }
+                if (!LibVlcLogBridge.ShouldWrite(args.Level, _logSettings.LibVlcMinimumLevel))
+                    return;
+
+                _log.Write(LibVlcLogBridge.Map(args.Level), args.Module, args.Message);
             }
             catch
             {
-                // Ошибка записи журнала не должна останавливать воспроизведение.
+                // Ошибка журналирования не должна влиять на воспроизведение.
             }
+        }
 
-            var lines = LogTextBox.LineCount;
-            if (lines > 350)
+        /// <summary>Переносит накопленные записи в окно одной пачкой и ограничивает число строк.</summary>
+        private void PumpLog()
+        {
+            try
             {
-                var firstLine = LogTextBox.GetLineText(lines - 300);
-                LogTextBox.Text = LogTextBox.Text.Substring(Math.Min(firstLine.Length, LogTextBox.Text.Length));
+                if (LogTextBox == null || _log == null)
+                    return;
+
+                var batch = _log.TakeBatch(_logSettings.VisualBatchSize);
+                if (batch.Count == 0)
+                    return;
+
+                var builder = new StringBuilder(batch.Count * 96);
+                foreach (var entry in batch)
+                    builder.Append(entry.ToDisplayString()).Append(Environment.NewLine);
+
+                LogTextBox.AppendText(builder.ToString());
+                TrimVisualLog();
+                LogTextBox.ScrollToEnd();
             }
-            LogTextBox.ScrollToEnd();
+            catch
+            {
+                // Ошибка отображения журнала не должна останавливать воспроизведение.
+            }
+        }
+
+        /// <summary>
+        /// Обрезает визуальный журнал по смещению строки, а не по её длине:
+        /// число строк ограничено, стоимость обрезки не растёт с объёмом текста.
+        /// </summary>
+        private void TrimVisualLog()
+        {
+            var limit = Math.Max(50, _logSettings.MaxVisualLines);
+            var lineCount = LogTextBox.LineCount;
+            if (lineCount <= limit + 100)
+                return;
+
+            var firstLineToKeep = lineCount - limit;
+            if (firstLineToKeep <= 0 || firstLineToKeep >= lineCount)
+                return;
+
+            var startIndex = LogTextBox.GetCharacterIndexFromLineIndex(firstLineToKeep);
+            if (startIndex <= 0)
+                return;
+
+            var text = LogTextBox.Text;
+            if (startIndex >= text.Length)
+                return;
+
+            LogTextBox.Text = text.Substring(startIndex);
+        }
+
+        private void WriteLog(string value)
+        {
+            WriteLog(AppLogLevel.Info, null, value);
+        }
+
+        private void WriteLog(AppLogLevel level, string source, string value)
+        {
+            try
+            {
+                _log.Write(level, source, value);
+            }
+            catch
+            {
+                // Журналирование не должно останавливать воспроизведение.
+            }
         }
     }
 }
