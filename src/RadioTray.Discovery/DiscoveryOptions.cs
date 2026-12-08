@@ -8,5 +8,7 @@ namespace RadioTray.Discovery
         public int MaxIframeDepth { get; set; } = 1;
         public int MaxPlaylistDepth { get; set; } = 2;
         public int TimeoutSeconds { get; set; } = 15;
+        public int MaxRequests { get; set; } = 30;
+        public int MaxCandidates { get; set; } = 200;
     }
 }

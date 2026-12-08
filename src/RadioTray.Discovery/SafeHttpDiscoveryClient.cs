@@ -10,8 +10,9 @@ using System.Threading.Tasks;
 namespace RadioTray.Discovery
 {
     /// <summary>
-    /// HTTP-транспорт с ручной обработкой редиректов, лимитом размера и базовой SSRF-защитой.
+    /// HTTP-транспорт с ручной обработкой редиректов, лимитом размера и предварительной фильтрацией SSRF-адресов.
     /// Каждый адрес и каждый переход проверяются до отправки запроса.
+    /// В .NET Framework HttpClient повторно разрешает DNS при соединении: защита от DNS rebinding не полная.
     /// </summary>
     public sealed class SafeHttpDiscoveryClient : IDiscoveryHttpClient, IDisposable
     {
@@ -29,6 +30,7 @@ namespace RadioTray.Discovery
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
+                UseProxy = false,
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
             };
 
@@ -51,7 +53,7 @@ namespace RadioTray.Discovery
 
                 for (var redirect = 0; ; redirect++)
                 {
-                    await ValidatePublicHttpUriAsync(current).ConfigureAwait(false);
+                    await ValidatePublicHttpUriAsync(current, timeout.Token).ConfigureAwait(false);
 
                     using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                     using (var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
@@ -105,7 +107,7 @@ namespace RadioTray.Discovery
             return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
         }
 
-        private static async Task ValidatePublicHttpUriAsync(Uri uri)
+        private static async Task ValidatePublicHttpUriAsync(Uri uri, CancellationToken cancellationToken)
         {
             if (uri == null || !uri.IsAbsoluteUri ||
                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
@@ -124,7 +126,25 @@ namespace RadioTray.Discovery
             if (IPAddress.TryParse(host, out literal))
                 addresses = new[] { literal };
             else
-                addresses = await Dns.GetHostAddressesAsync(host).ConfigureAwait(false);
+            {
+                // DNS API .NET Framework не принимает CancellationToken: ограничиваем ожидание тайм-аутом сеанса.
+                var lookup = Dns.GetHostAddressesAsync(host);
+                using (var dnsWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    var cancelled = Task.Delay(Timeout.Infinite, dnsWait.Token);
+                    var completed = await Task.WhenAny(lookup, cancelled).ConfigureAwait(false);
+                    if (completed != lookup)
+                    {
+                        // DNS-запрос продолжит работу в фоне; наблюдаем возможную ошибку после отмены.
+                        _ = lookup.ContinueWith(task => { var ignored = task.Exception; },
+                            TaskContinuationOptions.OnlyOnFaulted);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
+                    dnsWait.Cancel();
+                    addresses = await lookup.ConfigureAwait(false);
+                }
+            }
 
             if (addresses.Length == 0 || addresses.Any(address => !IsPublicAddress(address)))
                 throw new InvalidOperationException("Адрес разрешается в локальную, служебную или непубличную сеть; запрос заблокирован.");
@@ -147,8 +167,15 @@ namespace RadioTray.Discovery
                 // Unique-local fc00::/7 и документационный диапазон 2001:db8::/32.
                 if ((bytes6[0] & 0xFE) == 0xFC)
                     return false;
+                // Блокируем переходные/служебные IPv6-диапазоны с встраиваемым IPv4.
+                if (bytes6[0] == 0x20 && bytes6[1] == 0x01 && bytes6[2] <= 0x01)
+                    return false; // 2001:0000::/23 (включая Teredo)
+                if (bytes6[0] == 0x20 && bytes6[1] == 0x02)
+                    return false; // 2002::/16 (6to4)
+                if (bytes6[0] == 0x00 && bytes6[1] == 0x64 && bytes6[2] == 0xFF && bytes6[3] == 0x9B)
+                    return false; // NAT64 well-known/local-use prefixes
                 if (bytes6[0] == 0x20 && bytes6[1] == 0x01 && bytes6[2] == 0x0D && bytes6[3] == 0xB8)
-                    return false;
+                    return false; // 2001:db8::/32 documentation range
                 return true;
             }
 
@@ -169,6 +196,8 @@ namespace RadioTray.Discovery
             if (b[0] == 192 && b[1] == 0 && b[2] == 0)
                 return false;
             if (b[0] == 192 && b[1] == 0 && b[2] == 2)
+                return false;
+            if (b[0] == 192 && b[1] == 88 && b[2] == 99)
                 return false;
             if (b[0] == 198 && (b[1] == 18 || b[1] == 19))
                 return false;
