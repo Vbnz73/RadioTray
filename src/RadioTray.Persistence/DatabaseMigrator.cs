@@ -11,13 +11,16 @@ namespace RadioTray.Persistence
         {
             var version = ReadSchemaVersion(connection);
             if (version > RadioTrayDatabase.CurrentSchemaVersion)
-            {
-                throw new InvalidOperationException(
-                    "База создана более новой версией RadioTray. Обновите приложение.");
-            }
+                throw new InvalidOperationException("База создана более новой версией RadioTray. Обновите приложение.");
 
             if (version < 1)
+            {
                 ApplyInitialSchema(connection);
+                version = 1;
+            }
+
+            if (version < 2)
+                ApplyMigration(connection, 2, "RadioTray.Persistence.Migrations.002_Sites_And_StreamFavorites.sql");
         }
 
         private static int ReadSchemaVersion(SqliteConnection connection)
@@ -31,17 +34,20 @@ namespace RadioTray.Persistence
 
         private static void ApplyInitialSchema(SqliteConnection connection)
         {
+            ApplyMigration(connection, 1, "RadioTray.Persistence.Migrations.001_InitialSchema.sql");
+        }
+
+        private static void ApplyMigration(SqliteConnection connection, int targetVersion, string resourceName)
+        {
             using (var transaction = connection.BeginTransaction())
             {
                 try
                 {
                     var assembly = typeof(DatabaseMigrator).GetTypeInfo().Assembly;
-                    const string resourceName = "RadioTray.Persistence.Migrations.001_InitialSchema.sql";
-
                     using (var stream = assembly.GetManifestResourceStream(resourceName))
                     {
                         if (stream == null)
-                            throw new InvalidOperationException("Не найден файл начальной миграции базы.");
+                            throw new InvalidOperationException("Не найдена миграция базы: " + resourceName);
 
                         using (var reader = new StreamReader(stream))
                         using (var command = connection.CreateCommand())
@@ -55,7 +61,7 @@ namespace RadioTray.Persistence
                     using (var command = connection.CreateCommand())
                     {
                         command.Transaction = transaction;
-                        command.CommandText = "PRAGMA user_version = 1;";
+                        command.CommandText = "PRAGMA user_version = " + targetVersion + ";";
                         command.ExecuteNonQuery();
                     }
 

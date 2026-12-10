@@ -23,13 +23,15 @@ namespace RadioTray.Prototype
             StationDiscoveryService discoveryService,
             RadioLibraryService libraryService,
             Guid profileId,
-            Action<string> playStream)
+            Action<string> playStream,
+            string initialPageUrl = null)
         {
             _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
             _libraryService = libraryService ?? throw new ArgumentNullException(nameof(libraryService));
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             InitializeComponent();
+            if (!string.IsNullOrWhiteSpace(initialPageUrl)) PageUrlTextBox.Text = initialPageUrl;
             GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
         }
 
@@ -187,7 +189,20 @@ namespace RadioTray.Prototype
                     !candidate.GenreNames.Any(name => string.Equals(name, selectedGenre, StringComparison.OrdinalIgnoreCase)))
                     candidate.GenreNames.Add(selectedGenre);
 
-                var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, favorite);
+                var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+                if (favorite && selectedStream == null)
+                    throw new InvalidOperationException("Сначала выберите конкретный поток для избранного.");
+
+                // Сохраняем найденную станцию и её потоки. В избранное добавляем только выбранный поток.
+                var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, false);
+                if (favorite && selectedStream != null)
+                {
+                    var savedStream = station.Streams.FirstOrDefault(item =>
+                        string.Equals(item.Url, selectedStream.Url, StringComparison.Ordinal));
+                    if (savedStream == null)
+                        throw new InvalidOperationException("Выбранный поток не найден в сохранённой станции.");
+                    _libraryService.SetStreamFavorite(_profileId, savedStream.Id, true);
+                }
                 var savedGenre = GenreComboBox.Text;
                 GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
                 GenreComboBox.Text = savedGenre;
@@ -231,12 +246,14 @@ namespace RadioTray.Prototype
             public StreamListItem(StreamCandidate stream)
             {
                 Stream = stream;
+                Name = string.IsNullOrWhiteSpace(stream.Label) ? "Без названия" : stream.Label;
                 Url = stream.Url;
                 FormatText = stream.Format.ToString();
                 BitrateText = stream.BitrateKbps.HasValue ? stream.BitrateKbps.Value + " кбит/с" : "неизвестно";
             }
 
             public StreamCandidate Stream { get; }
+            public string Name { get; }
             public string Url { get; }
             public string FormatText { get; }
             public string BitrateText { get; }

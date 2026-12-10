@@ -65,6 +65,36 @@ namespace RadioTray.Application.Tests
         }
 
         [TestMethod]
+        public void DiscoveredStreamNameIsSavedAndDoesNotOverwriteExistingDisplayName()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var candidate = CreateCandidate("Kuzbass FM", "https://cdn.example.test/live.mp3");
+                candidate.Streams[0].Label = "Прямой эфир";
+
+                var saved = service.AddDiscoveredCandidate(profile.Id, candidate, false);
+                var savedStream = saved.Streams.Single();
+
+                Assert.AreEqual("Прямой эфир", savedStream.SourceName);
+                Assert.AreEqual("Прямой эфир", savedStream.DisplayName);
+
+                savedStream.DisplayName = "Моё название";
+                new RadioLibraryRepository(database.Instance).SaveStation(saved);
+
+                var rediscovered = CreateCandidate("Kuzbass FM", "https://cdn.example.test/live.mp3");
+                rediscovered.Streams[0].Label = "Live stream";
+                var updated = service.AddDiscoveredCandidate(profile.Id, rediscovered, false);
+                var updatedStream = updated.Streams.Single();
+
+                Assert.AreEqual("Моё название", updatedStream.DisplayName);
+                Assert.AreEqual("Прямой эфир", updatedStream.SourceName);
+            }
+        }
+
+        [TestMethod]
         public void CandidateWithSharedStreamMergesIntoExistingStation()
         {
             using (var database = new TemporaryDatabase())

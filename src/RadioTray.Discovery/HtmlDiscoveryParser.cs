@@ -51,13 +51,47 @@ namespace RadioTray.Discovery
 
             var document = new HtmlParser().ParseDocument(html);
             var scripts = new List<Uri>();
-            foreach (var script in document.QuerySelectorAll("script[src]"))
+            // Учитываем не только script src, но и preload-модули современных SPA (Vite/Webpack).
+            foreach (var script in document.QuerySelectorAll(
+                "script[src], link[rel='modulepreload'][href], link[rel='preload'][as='script'][href]"))
             {
-                if (TryResolveHttpUrl(script.GetAttribute("src"), pageUri, out var scriptUri) &&
+                var raw = script.GetAttribute("src") ?? script.GetAttribute("href");
+                if (TryResolveHttpUrl(raw, pageUri, out var scriptUri) &&
                     !scripts.Any(existing => string.Equals(existing.AbsoluteUri, scriptUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase)))
                     scripts.Add(scriptUri);
             }
             return scripts;
+        }
+
+        /// <summary>Находит связанные JS-модули и чанки, загружаемые динамическим импортом.</summary>
+        public IList<Uri> GetReferencedScriptUris(string script, Uri scriptUri)
+        {
+            if (script == null) throw new ArgumentNullException(nameof(script));
+            if (scriptUri == null) throw new ArgumentNullException(nameof(scriptUri));
+
+            var result = new List<Uri>();
+            // Сборки Vite часто хранят пути к lazy chunks строками вида assets/Player-xxxx.js.
+            var pattern = new Regex(@"(?<path>(?:https?://[^""'\s<>]+\.js(?:\?[^""'\s<>]*)?|(?:\./|\.\./|/)?(?:assets/)?[A-Za-z0-9_@./-]+\.js(?:\?[^""'\s<>]*)?))",
+                RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            foreach (Match match in pattern.Matches(script))
+            {
+                var raw = match.Groups["path"].Value.Replace(@"\/", "/");
+                Uri resolved;
+                if (raw.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                    resolved = new Uri(scriptUri.GetLeftPart(UriPartial.Authority) + "/" + raw);
+                else if (!TryResolveHttpUrl(raw, scriptUri, out resolved))
+                    continue;
+
+                if (!result.Any(existing => string.Equals(existing.AbsoluteUri, resolved.AbsoluteUri, StringComparison.OrdinalIgnoreCase)))
+                    result.Add(resolved);
+            }
+            // Плеерные чанки важнее административных страниц и блогов: проверяем их первыми.
+            return result
+                .OrderByDescending(uri => Regex.IsMatch(uri.AbsolutePath,
+                    @"(player|stream|audio)", RegexOptions.IgnoreCase))
+                .ThenByDescending(uri => Regex.IsMatch(uri.AbsolutePath,
+                    @"(radio|listen|station)", RegexOptions.IgnoreCase))
+                .ToList();
         }
 
         public IList<StationCandidate> Parse(string html, Uri pageUri)
@@ -263,10 +297,13 @@ namespace RadioTray.Discovery
                 return true;
 
             var hint = (path + uri.Query).ToLowerInvariant();
-            // Общие URL-разделы /radio, /listen и /live часто ведут на HTML-страницы,
-            // а не на аудиопоток. Без MIME-типа оставляем только более точные признаки.
+            // SEO-страницы /radio и /listen не считаем аудиопотоками без явного stream-признака.
             return hint.Contains("/stream") ||
-                   hint.Contains("audio=") || hint.Contains("format=mp3") ||
+                   hint.Contains("/live/") || hint.EndsWith("/live") ||
+                   hint.Contains("icecast") ||
+                   hint.Contains("shoutcast") ||
+                   hint.Contains("audio=") ||
+                   hint.Contains("format=mp3") ||
                    hint.Contains("format=aac");
         }
 

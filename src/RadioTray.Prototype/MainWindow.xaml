@@ -38,7 +38,7 @@
                         IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="ThemeButton" Content="Тёмная тема" Click="ThemeButton_Click"
                         Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
-                <Button x:Name="DiscoverButton" Content="Найти станции" Click="DiscoverButton_Click"
+                <Button x:Name="DiscoverButton" Content="Сайты" Click="DiscoverButton_Click"
                         IsEnabled="False" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0" Margin="0"/>
             </StackPanel>
         </DockPanel>
@@ -58,6 +58,7 @@
                     <Button x:Name="PlayButton" Content="▶  Слушать" Click="PlayButton_Click" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>
                     <Button x:Name="StopButton" Content="■  Стоп" Click="StopButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                     <Button x:Name="PauseButton" Content="Ⅱ  Пауза" Click="PauseButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                    <Button x:Name="VisualizerButton" Content="Визуализатор" Click="VisualizerButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 </WrapPanel>
                 <DockPanel Margin="0,16,0,0">
                     <TextBlock Text="Громкость" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,14,0"/>

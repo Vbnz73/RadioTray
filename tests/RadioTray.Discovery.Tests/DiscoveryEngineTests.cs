@@ -87,6 +87,30 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public async Task Engine_UsesOneFmPublicApiToFindAllMusicChannels()
+        {
+            var root = new Uri("https://www.1.fm/");
+            var api = new Uri("https://api.1cloud.fm/api/channels?optimized=true");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html", "<html><head><title>1.FM</title></head><body></body></html>");
+            fake.Add(api, "application/json",
+                "{\"data\":[" +
+                "{\"id\":1,\"display_name\":\"Deep House\",\"channel_title\":\"Deep House\",\"description\":\"Deep house music\",\"legacy_id\":\"deephouse\",\"broadcast_mp3_link\":\"https://strm112.1.fm/deephouse_mobile_mp3?aw_0_req.gdpr=true\",\"cover_art\":\"https://images.example/deep.png\"}," +
+                "{\"id\":2,\"display_name\":\"Chillout Lounge\",\"channel_title\":\"Chillout Lounge\",\"broadcast_mp3_link\":\"https://strm112.1.fm/chilloutlounge_mobile_mp3?aw_0_req.gdpr=true\"}" +
+                "]}");
+
+            var result = await new RadioDiscoveryEngine(fake).DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count);
+            Assert.AreEqual("Deep House", result.Session.Candidates[0].Name);
+            Assert.AreEqual("https://strm112.1.fm/deephouse_mobile_mp3?aw_0_req.gdpr=true",
+                result.Session.Candidates[0].Streams[0].Url);
+            Assert.AreEqual("Прямой эфир", result.Session.Candidates[0].Streams[0].Label);
+            Assert.AreEqual("Chillout Lounge", result.Session.Candidates[1].Name);
+            Assert.AreEqual(DiscoveryMethod.PlayerConfiguration, result.Session.Candidates[1].Streams[0].Method);
+        }
+
+        [TestMethod]
         public void PlaylistParser_ExpandsM3uIntoSeparateStationCandidates()
         {
             var playlist = "#EXTM3U\n#EXTINF:-1,Deep House\nhttps://streams.example.test/deep.mp3\n#EXTINF:-1,Classic Rock\nhttps://streams.example.test/rock.aac\n";
@@ -383,6 +407,50 @@ namespace RadioTray.Discovery.Tests
             Assert.AreEqual("Kuzbass FM", result.Session.Candidates[0].Name);
             Assert.AreEqual("https://kuzbassfm.example:8443/kuzbassfm", result.Session.Candidates[0].Streams[0].Url);
             Assert.AreEqual(DiscoveryMethod.PlayerConfiguration, result.Session.Candidates[0].Streams[0].Method);
+        }
+
+        [TestMethod]
+        public async Task Engine_FollowsPreloadedAndDynamicPlayerModules()
+        {
+            var root = new Uri("https://deep.example/");
+            var entry = new Uri("https://deep.example/assets/index.js");
+            var player = new Uri("https://deep.example/assets/ReliableStreamPlayer.js");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html", "<html><head><title>Deep House Radio</title>" +
+                "<link rel='modulepreload' href='/assets/index.js'></head><body></body></html>");
+            fake.Add(entry, "application/javascript",
+                "const chunks = [\"assets/ReliableStreamPlayer.js\"]; import(\"./unused.js\");");
+            fake.Add(player, "application/javascript",
+                "const config = { streamUrl: \"https://stream.example/live\" };");
+
+            var result = await new RadioDiscoveryEngine(fake).DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.AreEqual("https://stream.example/live", result.Session.Candidates[0].Streams[0].Url);
+        }
+
+        [TestMethod]
+        public void JavaScriptParser_UsesNearbyNameForStreamUrl()
+        {
+            var parser = new JavaScriptDiscoveryParser();
+            var script = "const config = { home: { name: \"DHR Live Stream\", color: \"#f97316\", streamUrl: \"https://stream.example/live\" } };";
+            var result = parser.Parse(script,
+                new Uri("https://deep.example/assets/player.js"),
+                new Uri("https://deep.example/"), "Deep House Radio");
+
+            Assert.AreEqual(1, result.Count);
+            Assert.AreEqual("DHR Live Stream", result[0].Streams[0].Label);
+        }
+
+        [TestMethod]
+        public void HtmlParser_FindsViteLazyChunkReferences()
+        {
+            var parser = new HtmlDiscoveryParser();
+            var source = "const chunk = \"assets/Player-abc123.js\"; const home = \"https://example.com/\";";
+            var found = parser.GetReferencedScriptUris(source, new Uri("https://deep.example/assets/index.js"));
+
+            Assert.AreEqual(1, found.Count);
+            Assert.AreEqual("https://deep.example/assets/Player-abc123.js", found[0].AbsoluteUri);
         }
 
         [TestMethod]

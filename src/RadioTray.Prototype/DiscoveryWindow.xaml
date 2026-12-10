@@ -75,6 +75,7 @@
                               MouseDoubleClick="StreamsGrid_MouseDoubleClick"
                               ToolTip="Дважды щёлкните по потоку, чтобы начать воспроизведение">
                         <DataGrid.Columns>
+                            <DataGridTextColumn Header="Название потока" Binding="{Binding Name}" Width="190"/>
                             <DataGridTextColumn Header="Формат" Binding="{Binding FormatText}" Width="82"/>
                             <DataGridTextColumn Header="Качество" Binding="{Binding BitrateText}" Width="85"/>
                             <DataGridTextColumn Header="Адрес потока" Binding="{Binding Url}" Width="*"/>

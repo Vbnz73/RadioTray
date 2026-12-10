@@ -10,5 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="..\RadioTray.Core\RadioTray.Core.csproj" />
     <PackageReference Include="AngleSharp" Version="1.11.1" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
 </Project>

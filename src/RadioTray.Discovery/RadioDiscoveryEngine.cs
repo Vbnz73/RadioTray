@@ -134,8 +134,14 @@ namespace RadioTray.Discovery
                     await ProcessCandidatesAsync(candidates, session, warnings, visited, iframeDepth,
                         playlistDepth, cancellationToken).ConfigureAwait(false);
 
-                await DiscoverScriptsAsync(text, document.FinalUri, session, warnings, visited,
-                    iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+                // 1.FM загружает весь каталог из отдельного публичного API.
+                // Для этого сайта API надёжнее и быстрее полного обхода его JS-чанков.
+                if (IsOneFmHost(document.FinalUri.Host))
+                    await DiscoverOneFmCatalogAsync(document.FinalUri, session, warnings, visited,
+                        iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+                else
+                    await DiscoverScriptsAsync(text, document.FinalUri, session, warnings, visited,
+                        iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
 
                 if (session.Candidates.Count == candidatesBeforePage)
                     warnings.Add("На странице " + document.FinalUri.Host + " не удалось обнаружить поток. Проверены HTML и подключённые JavaScript-файлы; возможно, плеер загружает эфир через API или требует исполнения JavaScript.");
@@ -154,6 +160,53 @@ namespace RadioTray.Discovery
                 " (" + (string.IsNullOrWhiteSpace(document.ContentType) ? "тип не указан" : document.ContentType) + ").");
         }
 
+        private static bool IsOneFmHost(string host)
+        {
+            return string.Equals(host, "1.fm", StringComparison.OrdinalIgnoreCase) ||
+                   host.EndsWith(".1.fm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async Task DiscoverOneFmCatalogAsync(
+            Uri pageUri,
+            DiscoverySession session,
+            IList<string> warnings,
+            ISet<string> visited,
+            int iframeDepth,
+            int playlistDepth,
+            CancellationToken cancellationToken)
+        {
+            var apiUri = new Uri("https://api.1cloud.fm/api/channels?optimized=true");
+            if (visited.Contains(apiUri.AbsoluteUri))
+                return;
+
+            if (visited.Count >= Math.Max(1, _options.MaxRequests))
+            {
+                warnings.Add("Не удалось запросить каталог 1.FM: достигнут лимит HTTP-запросов.");
+                return;
+            }
+
+            visited.Add(apiUri.AbsoluteUri);
+            try
+            {
+                var document = await _http.GetAsync(apiUri, _options.MaxPageBytes, cancellationToken)
+                    .ConfigureAwait(false);
+                var candidates = OneFmCatalogParser.Parse(document.GetText(), pageUri);
+                await ProcessCandidatesAsync(candidates, session, warnings, visited,
+                    iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+
+                if (candidates.Count == 0)
+                    warnings.Add("API 1.FM ответил, но в каталоге не найдено ни одного канала с адресом потока.");
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                warnings.Add("Не удалось получить каталог 1.FM: " + ex.Message);
+            }
+        }
+
         private async Task DiscoverScriptsAsync(
             string html,
             Uri pageUri,
@@ -164,36 +217,56 @@ namespace RadioTray.Discovery
             int playlistDepth,
             CancellationToken cancellationToken)
         {
-            var scriptUris = _htmlParser.GetScriptUris(html, pageUri)
-                .Take(Math.Max(0, _options.MaxScriptsPerPage));
+            // Обходим preload-модули и ограниченное число динамически подключаемых JS-чанков.
+            var queue = new Queue<Tuple<Uri, int>>();
+            foreach (var uri in _htmlParser.GetScriptUris(html, pageUri))
+                queue.Enqueue(Tuple.Create(uri, 0));
 
-            foreach (var scriptUri in scriptUris)
+            var processed = 0;
+            var maxScripts = Math.Max(0, _options.MaxScriptsPerPage);
+            var maxDepth = Math.Max(0, _options.MaxScriptDepth);
+
+            while (queue.Count > 0 && processed < maxScripts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var item = queue.Dequeue();
+                var scriptUri = item.Item1;
+                var depth = item.Item2;
 
                 if (visited.Contains(scriptUri.AbsoluteUri))
                     continue;
 
                 if (visited.Count >= Math.Max(1, _options.MaxRequests))
                 {
-                    const string warning = "Достигнут лимит сетевых запросов при анализе подключённых скриптов.";
+                    const string warning = "Достигнут общий лимит запросов при обходе JavaScript-модулей.";
                     if (!warnings.Contains(warning)) warnings.Add(warning);
                     break;
                 }
 
                 visited.Add(scriptUri.AbsoluteUri);
+                processed++;
                 try
                 {
                     var document = await _http.GetAsync(scriptUri, _options.MaxScriptBytes, cancellationToken)
                         .ConfigureAwait(false);
                     visited.Add(document.FinalUri.AbsoluteUri);
+                    var scriptText = document.GetText();
 
                     var scriptCandidates = _javascriptParser.Parse(
-                        document.GetText(), document.FinalUri, pageUri, _htmlParser.GetPageTitle(html, pageUri));
+                        scriptText, document.FinalUri, pageUri, _htmlParser.GetPageTitle(html, pageUri));
 
                     if (scriptCandidates.Count > 0)
                         await ProcessCandidatesAsync(scriptCandidates, session, warnings, visited,
                             iframeDepth, playlistDepth, cancellationToken).ConfigureAwait(false);
+
+                    if (depth < maxDepth)
+                    {
+                        foreach (var nestedUri in _htmlParser.GetReferencedScriptUris(scriptText, document.FinalUri))
+                        {
+                            if (!visited.Contains(nestedUri.AbsoluteUri))
+                                queue.Enqueue(Tuple.Create(nestedUri, depth + 1));
+                        }
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -201,7 +274,7 @@ namespace RadioTray.Discovery
                 }
                 catch
                 {
-                    // Неуспешная загрузка рекламного или стороннего скрипта не должна срывать весь поиск.
+                    // Ошибка отдельного модуля не должна останавливать поиск по остальным файлам сайта.
                 }
             }
         }

@@ -11,6 +11,18 @@ namespace RadioTray.Core.Entities
         WPL = 6
     }
 
+    /// <summary>Назначение потока: прямой эфир, архив/запись или другой тип.</summary>
+    public enum StreamContentType
+    {
+        Unknown = 0,
+        Live = 1,
+        RecordedProgram = 2,
+        MusicChannel = 3,
+        NewsChannel = 4,
+        Podcast = 5,
+        Other = 6
+    }
+
     public enum StreamRole
     {
         Unknown = 0,

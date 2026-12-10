@@ -21,6 +21,7 @@ namespace RadioTray.Prototype
         private LibVLC _libVlc;
         private MediaPlayer _mediaPlayer;
         private Media _currentMedia;
+        private VisualizerWindow _visualizerWindow;
         private Forms.NotifyIcon _trayIcon;
         private System.Drawing.Icon _trayAppIcon;
         private bool _ownsTrayAppIcon;
@@ -110,8 +111,8 @@ namespace RadioTray.Prototype
             if (_libraryService == null)
                 return;
 
-            var window = new LibraryWindow(_libraryService, PlayStreamFromWindow, true) { Owner = this };
-            window.Title = "Избранное — RadioTray";
+            var profile = _libraryService.GetOrCreateDefaultProfile();
+            var window = new FavoritesWindow(_libraryService, profile.Id, PlayStreamFromWindow) { Owner = this };
             window.Show();
         }
 
@@ -121,7 +122,7 @@ namespace RadioTray.Prototype
                 return;
 
             var profile = _libraryService.GetOrCreateDefaultProfile();
-            var window = new DiscoveryWindow(_discoveryService, _libraryService, profile.Id, PlayStreamFromWindow)
+            var window = new SitesWindow(_libraryService, _discoveryService, profile.Id, PlayStreamFromWindow)
             {
                 Owner = this
             };
@@ -252,6 +253,19 @@ namespace RadioTray.Prototype
         private void PauseButton_Click(object sender, RoutedEventArgs e)
         {
             TogglePause();
+        }
+
+        private void VisualizerButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_visualizerWindow != null)
+            {
+                _visualizerWindow.Activate();
+                return;
+            }
+
+            _visualizerWindow = new VisualizerWindow { Owner = this };
+            _visualizerWindow.Closed += (s, args) => _visualizerWindow = null;
+            _visualizerWindow.Show();
         }
 
         private void TogglePause()
@@ -445,6 +459,11 @@ namespace RadioTray.Prototype
             //    чтобы при освобождении нативного движка не пришли новые записи.
             try
             {
+                if (_visualizerWindow != null)
+                {
+                    _visualizerWindow.Close();
+                    _visualizerWindow = null;
+                }
                 if (_logTimer != null)
                 {
                     _logTimer.Stop();

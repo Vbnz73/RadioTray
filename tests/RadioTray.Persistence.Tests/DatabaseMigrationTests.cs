@@ -20,10 +20,13 @@ namespace RadioTray.Persistence.Tests
                 using (var command = connection.CreateCommand())
                 {
                     command.CommandText = "PRAGMA user_version;";
-                    Assert.AreEqual(1L, Convert.ToInt64(command.ExecuteScalar()));
+                    Assert.AreEqual(2L, Convert.ToInt64(command.ExecuteScalar()));
 
                     command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';";
-                    Assert.AreEqual(12L, Convert.ToInt64(command.ExecuteScalar()));
+                    Assert.AreEqual(16L, Convert.ToInt64(command.ExecuteScalar()));
+
+                    command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sites', 'site_stations', 'stream_genres', 'profile_stream_favorites');";
+                    Assert.AreEqual(4L, Convert.ToInt64(command.ExecuteScalar()));
                 }
             }
         }
@@ -337,6 +340,75 @@ namespace RadioTray.Persistence.Tests
                 Assert.IsTrue(hiddenPreference!.IsHidden);
                 Assert.IsTrue(hiddenPreference.IsFavorite);
                 Assert.AreEqual(4, hiddenPreference.Rating);
+            }
+        }
+
+        [TestMethod]
+        public void RepositoryPersistsSiteAndIndividualStreamFavorites()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var repository = new RadioLibraryRepository(database.Instance);
+                var profile = new RadioTray.Core.Entities.ListenerProfile { Name = "Main" };
+                var genre = new RadioTray.Core.Entities.Genre { Name = "Deep House" };
+                var station = new RadioTray.Core.Entities.Station
+                {
+                    Name = "Example Radio",
+                    WebsiteUrl = "https://radio.example.test/live"
+                };
+                var first = new RadioTray.Core.Entities.StreamEndpoint
+                {
+                    Url = "https://stream.example.test/live",
+                    DisplayName = "Прямой эфир",
+                    SourceName = "Example Live",
+                    ContentType = RadioTray.Core.Entities.StreamContentType.Live
+                };
+                var second = new RadioTray.Core.Entities.StreamEndpoint
+                {
+                    Url = "https://stream.example.test/archive",
+                    DisplayName = "Архив передач",
+                    ContentType = RadioTray.Core.Entities.StreamContentType.RecordedProgram
+                };
+                second.GenreIds.Add(genre.Id);
+                station.AddStream(first);
+                station.AddStream(second);
+
+                repository.SaveProfile(profile);
+                repository.SaveGenre(genre);
+                repository.SaveSite(new RadioTray.Core.Entities.Site
+                {
+                    Name = "radio.example.test",
+                    CanonicalUrl = "https://radio.example.test/live"
+                });
+                repository.SaveStation(station);
+                repository.SetStreamFavorite(profile.Id, second.Id, true);
+
+                var sites = repository.GetSites();
+                var favorites = repository.GetFavoriteStreams(profile.Id);
+                var loadedStation = repository.GetAllStations()[0];
+
+                Assert.AreEqual(1, sites.Count);
+                Assert.AreEqual("radio.example.test", sites[0].Name);
+                Assert.AreEqual("https://radio.example.test/", sites[0].CanonicalUrl);
+                Assert.AreEqual(1, favorites.Count);
+                Assert.AreEqual(second.Id, favorites[0].Id);
+                Assert.AreEqual("Архив передач", favorites[0].DisplayName);
+                Assert.AreEqual(RadioTray.Core.Entities.StreamContentType.RecordedProgram, favorites[0].ContentType);
+                Assert.IsTrue(loadedStation.Streams[1].GenreIds.Contains(genre.Id));
+
+                repository.SetStreamFavorite(profile.Id, second.Id, false);
+                Assert.AreEqual(0, repository.GetFavoriteStreams(profile.Id).Count);
+                Assert.AreEqual(2, repository.GetAllStations()[0].Streams.Count);
+
+                var siteId = sites[0].Id;
+                repository.DeleteSite(siteId);
+                Assert.AreEqual(0, repository.GetSites().Count);
+                // Повторное сохранение станции не должно воскрешать удалённый сайт.
+                repository.SaveStation(loadedStation);
+                Assert.AreEqual(0, repository.GetSites().Count);
+                Assert.AreEqual(1, repository.GetAllStations().Count);
+                Assert.AreEqual(2, repository.GetAllStations()[0].Streams.Count);
             }
         }
 

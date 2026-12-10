@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using RadioTray.Core.Entities;
 
@@ -210,21 +211,128 @@ ON CONFLICT(station_id, page_url) DO NOTHING;";
             }
         }
 
+        // Совместимость со старым UI: избранным становится предпочтительный или первый поток станции.
         public void SetFavorite(Guid profileId, Guid stationId, bool isFavorite)
+        {
+            Guid? streamId = null;
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT preferred_stream_id FROM profile_station_preferences WHERE profile_id = $profile AND station_id = $station;";
+                Add(command, "$profile", Id(profileId));
+                Add(command, "$station", Id(stationId));
+                var value = command.ExecuteScalar();
+                if (value != null && value != DBNull.Value) streamId = Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!);
+                if (!streamId.HasValue)
+                {
+                    command.Parameters.Clear();
+                    command.CommandText = "SELECT id FROM streams WHERE station_id = $station ORDER BY role, rowid LIMIT 1;";
+                    Add(command, "$station", Id(stationId));
+                    value = command.ExecuteScalar();
+                    if (value != null && value != DBNull.Value) streamId = Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!);
+                }
+            }
+            if (streamId.HasValue) SetStreamFavorite(profileId, streamId.Value, isFavorite);
+        }
+
+        public void SetStreamFavorite(Guid profileId, Guid streamId, bool isFavorite)
         {
             using (var connection = _database.OpenConnection())
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = @"
-INSERT INTO profile_station_preferences(profile_id, station_id, is_favorite)
-VALUES ($profile, $station, $favorite)
-ON CONFLICT(profile_id, station_id) DO UPDATE SET
-    is_favorite = excluded.is_favorite;";
+                command.CommandText = isFavorite
+                    ? "INSERT OR IGNORE INTO profile_stream_favorites(profile_id, stream_id, added_at_utc, sort_order) VALUES ($profile, $stream, $added, COALESCE((SELECT MAX(sort_order) + 1 FROM profile_stream_favorites WHERE profile_id = $profile), 0));"
+                    : "DELETE FROM profile_stream_favorites WHERE profile_id = $profile AND stream_id = $stream;";
                 Add(command, "$profile", Id(profileId));
-                Add(command, "$station", Id(stationId));
-                Add(command, "$favorite", isFavorite ? 1 : 0);
+                Add(command, "$stream", Id(streamId));
+                if (isFavorite) Add(command, "$added", Utc(DateTime.UtcNow));
                 command.ExecuteNonQuery();
             }
+        }
+
+        public IList<StreamEndpoint> GetFavoriteStreams(Guid profileId)
+        {
+            var streams = new List<StreamEndpoint>();
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"SELECT st.id, st.station_id, st.url, st.display_name, st.source_name, st.content_type,
+st.format, st.role, st.last_check_status, st.mime_type, st.codec, st.bitrate_kbps, st.sample_rate_hz,
+st.channel_count, st.last_checked_utc, st.last_check_message
+FROM profile_stream_favorites f JOIN streams st ON st.id = f.stream_id
+WHERE f.profile_id = $profile ORDER BY f.sort_order, f.added_at_utc;";
+                Add(command, "$profile", Id(profileId));
+                using (var reader = command.ExecuteReader())
+                    while (reader.Read()) streams.Add(ReadStream(reader));
+            }
+            return streams;
+        }
+
+        public void SaveSite(Site site)
+        {
+            if (site == null) throw new ArgumentNullException(nameof(site));
+            if (string.IsNullOrWhiteSpace(site.Name))
+                throw new ArgumentException("Укажите название сайта.", nameof(site));
+            var canonicalUrl = CanonicalSiteUrl(site.CanonicalUrl);
+            if (canonicalUrl == null)
+                throw new ArgumentException("Укажите корректный адрес сайта HTTP или HTTPS.", nameof(site));
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"INSERT INTO sites(id, name, canonical_url, created_at_utc)
+VALUES ($id, $name, $url, $created)
+ON CONFLICT(canonical_url) DO UPDATE SET name = excluded.name;";
+                Add(command, "$id", SiteId(site.Id));
+                Add(command, "$name", site.Name.Trim());
+                Add(command, "$url", canonicalUrl);
+                Add(command, "$created", Utc(site.CreatedAtUtc));
+                command.ExecuteNonQuery();
+            }
+        }
+
+        public void DeleteSite(Guid siteId)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var transaction = connection.BeginTransaction())
+            {
+                try
+                {
+                    // Убираем только принадлежность к сайту; станции, потоки и избранное остаются.
+                    using (var command = connection.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = "DELETE FROM site_stations WHERE site_id = $id;";
+                        Add(command, "$id", SiteId(siteId));
+                        command.ExecuteNonQuery();
+                    }
+                    using (var command = connection.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = "DELETE FROM sites WHERE id = $id;";
+                        Add(command, "$id", SiteId(siteId));
+                        command.ExecuteNonQuery();
+                    }
+                    transaction.Commit();
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            }
+        }
+
+        public IList<Site> GetSites()
+        {
+            var sites = new List<Site>();
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT id, name, canonical_url, created_at_utc FROM sites ORDER BY name COLLATE NOCASE;";
+                using (var reader = command.ExecuteReader())
+                    while (reader.Read()) sites.Add(new Site { Id = Guid.Parse(reader.GetString(0)), Name = reader.GetString(1), CanonicalUrl = reader.GetString(2), CreatedAtUtc = ParseUtc(reader.GetString(3)) });
+            }
+            return sites;
         }
 
         public void SaveStationPreference(ProfileStationPreference preference)
@@ -420,7 +528,7 @@ FROM stations AS s
 LEFT JOIN profile_station_preferences AS p
     ON p.station_id = s.id AND p.profile_id = $profile
 WHERE ($includeHidden = 1 OR p.is_hidden IS NULL OR p.is_hidden = 0)
-  AND ($favoritesOnly = 0 OR p.is_favorite = 1)
+  AND ($favoritesOnly = 0 OR p.is_favorite = 1 OR EXISTS (SELECT 1 FROM streams st JOIN profile_stream_favorites f ON f.stream_id = st.id WHERE st.station_id = s.id AND f.profile_id = $profile))
 ORDER BY s.name COLLATE NOCASE;";
                     Add(command, "$profile", profileId.HasValue ? Id(profileId.Value) : null);
                     Add(command, "$favoritesOnly", favoritesOnly ? 1 : 0);
@@ -491,14 +599,17 @@ WHERE station_id = $station AND preferred_stream_id = $stream;";
                 command.Transaction = transaction;
                 command.CommandText = @"
 INSERT INTO streams(
-    id, station_id, url, format, role, last_check_status, mime_type, codec,
+    id, station_id, url, display_name, source_name, content_type, format, role, last_check_status, mime_type, codec,
     bitrate_kbps, sample_rate_hz, channel_count, last_checked_utc, last_check_message)
 VALUES (
-    $id, $station, $url, $format, $role, $status, $mime, $codec,
+    $id, $station, $url, $displayName, $sourceName, $contentType, $format, $role, $status, $mime, $codec,
     $bitrate, $sampleRate, $channels, $checked, $message)
 ON CONFLICT(id) DO UPDATE SET
     station_id = excluded.station_id,
     url = excluded.url,
+    display_name = excluded.display_name,
+    source_name = excluded.source_name,
+    content_type = excluded.content_type,
     format = excluded.format,
     role = excluded.role,
     last_check_status = excluded.last_check_status,
@@ -512,6 +623,9 @@ ON CONFLICT(id) DO UPDATE SET
                 Add(command, "$id", Id(stream.Id));
                 Add(command, "$station", Id(stationId));
                 Add(command, "$url", stream.Url);
+                Add(command, "$displayName", string.IsNullOrWhiteSpace(stream.DisplayName) ? null : stream.DisplayName);
+                Add(command, "$sourceName", stream.SourceName);
+                Add(command, "$contentType", (int)stream.ContentType);
                 Add(command, "$format", (int)stream.Format);
                 Add(command, "$role", (int)stream.Role);
                 Add(command, "$status", (int)stream.LastCheckStatus);
@@ -524,6 +638,36 @@ ON CONFLICT(id) DO UPDATE SET
                 Add(command, "$message", stream.LastCheckMessage);
                 command.ExecuteNonQuery();
             }
+
+            Execute(connection, transaction, "DELETE FROM stream_genres WHERE stream_id = $id;", "$id", Id(stream.Id));
+            foreach (var genreId in stream.GenreIds)
+            {
+                using (var command = connection.CreateCommand())
+                {
+                    command.Transaction = transaction;
+                    command.CommandText = "INSERT INTO stream_genres(stream_id, genre_id) VALUES ($stream, $genre);";
+                    Add(command, "$stream", Id(stream.Id));
+                    Add(command, "$genre", Id(genreId));
+                    command.ExecuteNonQuery();
+                }
+            }
+        }
+
+        private static StreamEndpoint ReadStream(SqliteDataReader reader)
+        {
+            return new StreamEndpoint
+            {
+                Id = Guid.Parse(reader.GetString(0)), StationId = Guid.Parse(reader.GetString(1)), Url = reader.GetString(2),
+                DisplayName = NullableString(reader, 3) ?? string.Empty, SourceName = NullableString(reader, 4),
+                ContentType = (StreamContentType)reader.GetInt32(5), Format = (StreamFormat)reader.GetInt32(6),
+                Role = (StreamRole)reader.GetInt32(7), LastCheckStatus = (StreamCheckStatus)reader.GetInt32(8),
+                MimeType = NullableString(reader, 9), Codec = NullableString(reader, 10),
+                BitrateKbps = reader.IsDBNull(11) ? (int?)null : reader.GetInt32(11),
+                SampleRateHz = reader.IsDBNull(12) ? (int?)null : reader.GetInt32(12),
+                ChannelCount = reader.IsDBNull(13) ? (int?)null : reader.GetInt32(13),
+                LastCheckedUtc = reader.IsDBNull(14) ? (DateTime?)null : ParseUtc(reader.GetString(14)),
+                LastCheckMessage = NullableString(reader, 15)
+            };
         }
 
         private static Station ReadStation(SqliteDataReader reader)
@@ -546,7 +690,7 @@ ON CONFLICT(id) DO UPDATE SET
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = @"
-SELECT id, url, format, role, last_check_status, mime_type, codec,
+SELECT id, station_id, url, display_name, source_name, content_type, format, role, last_check_status, mime_type, codec,
        bitrate_kbps, sample_rate_hz, channel_count, last_checked_utc, last_check_message
 FROM streams WHERE station_id = $station ORDER BY role, bitrate_kbps;";
                 Add(command, "$station", Id(station.Id));
@@ -554,24 +698,18 @@ FROM streams WHERE station_id = $station ORDER BY role, bitrate_kbps;";
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
-                    {
-                        var stream = new StreamEndpoint
-                        {
-                            Id = Guid.Parse(reader.GetString(0)),
-                            Url = reader.GetString(1),
-                            Format = (StreamFormat)reader.GetInt32(2),
-                            Role = (StreamRole)reader.GetInt32(3),
-                            LastCheckStatus = (StreamCheckStatus)reader.GetInt32(4),
-                            MimeType = NullableString(reader, 5),
-                            Codec = NullableString(reader, 6),
-                            BitrateKbps = reader.IsDBNull(7) ? (int?)null : reader.GetInt32(7),
-                            SampleRateHz = reader.IsDBNull(8) ? (int?)null : reader.GetInt32(8),
-                            ChannelCount = reader.IsDBNull(9) ? (int?)null : reader.GetInt32(9),
-                            LastCheckedUtc = reader.IsDBNull(10) ? (DateTime?)null : ParseUtc(reader.GetString(10)),
-                            LastCheckMessage = NullableString(reader, 11)
-                        };
-                        station.AddStream(stream);
-                    }
+                        station.AddStream(ReadStream(reader));
+                }
+            }
+
+            foreach (var stream in station.Streams)
+            {
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT genre_id FROM stream_genres WHERE stream_id = $stream;";
+                    Add(command, "$stream", Id(stream.Id));
+                    using (var reader = command.ExecuteReader())
+                        while (reader.Read()) stream.GenreIds.Add(Guid.Parse(reader.GetString(0)));
                 }
             }
 
@@ -611,6 +749,16 @@ FROM streams WHERE station_id = $station ORDER BY role, bitrate_kbps;";
             }
         }
 
+        private static string? CanonicalSiteUrl(string? value)
+        {
+            var candidate = value == null ? string.Empty : value.Trim();
+            if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri) || uri == null)
+                return null;
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                return null;
+            return uri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/";
+        }
+
         private static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, string parameter, object value)
         {
             using (var command = connection.CreateCommand())
@@ -628,6 +776,8 @@ FROM streams WHERE station_id = $station ORDER BY role, bitrate_kbps;";
         }
 
         private static string Id(Guid id) => id.ToString("D");
+        // В таблице sites исторически используется GUID без дефисов.
+        private static string SiteId(Guid id) => id.ToString("N");
         private static string Utc(DateTime value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
         private static DateTime ParseUtc(string value) => DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         private static string? NullableString(SqliteDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);

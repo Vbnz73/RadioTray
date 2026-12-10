@@ -21,6 +21,12 @@ namespace RadioTray.Application
 
         public IList<ListenerProfile> GetProfiles() => _repository.GetProfiles();
         public IList<Genre> GetGenres() => _repository.GetGenres();
+        public IList<Site> GetSites() => _repository.GetSites();
+        public void SaveSite(Site site) => _repository.SaveSite(site);
+        public void DeleteSite(Guid siteId) => _repository.DeleteSite(siteId);
+        public IList<StreamEndpoint> GetFavoriteStreams(Guid profileId) => _repository.GetFavoriteStreams(profileId);
+        public void SetStreamFavorite(Guid profileId, Guid streamId, bool isFavorite) =>
+            _repository.SetStreamFavorite(profileId, streamId, isFavorite);
         public IList<Station> GetAllStations() => _repository.GetAllStations();
         public IList<Station> GetStations(Guid profileId, bool favoritesOnly, bool includeHidden = false) => _repository.GetStations(profileId, favoritesOnly, includeHidden);
         public ProfileStationPreference? GetStationPreference(Guid profileId, Guid stationId) => _repository.GetStationPreference(profileId, stationId);
@@ -134,13 +140,27 @@ namespace RadioTray.Application
 
             foreach (var streamCandidate in candidate.Streams)
             {
-                if (station.Streams.Any(stream =>
-                    string.Equals(stream.Url, streamCandidate.Url, StringComparison.Ordinal)))
+                var existingStream = station.Streams.FirstOrDefault(stream =>
+                    string.Equals(stream.Url, streamCandidate.Url, StringComparison.Ordinal));
+                var discoveredName = string.IsNullOrWhiteSpace(streamCandidate.Label)
+                    ? null
+                    : streamCandidate.Label.Trim();
+
+                if (existingStream != null)
+                {
+                    // Повторный поиск дополняет пустые имена, но не перезаписывает пользовательское название.
+                    if (string.IsNullOrWhiteSpace(existingStream.SourceName) && discoveredName != null)
+                        existingStream.SourceName = discoveredName;
+                    if (string.IsNullOrWhiteSpace(existingStream.DisplayName) && discoveredName != null)
+                        existingStream.DisplayName = discoveredName;
                     continue;
+                }
 
                 station.AddStream(new StreamEndpoint
                 {
                     Url = streamCandidate.Url,
+                    SourceName = discoveredName,
+                    DisplayName = discoveredName ?? string.Empty,
                     Format = streamCandidate.Format,
                     Role = station.Streams.Count == 0 ? StreamRole.Primary : StreamRole.Alternate,
                     LastCheckStatus = streamCandidate.CheckStatus,

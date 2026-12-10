@@ -8,6 +8,7 @@ namespace RadioTray.Discovery
         public int MaxPlaylistBytes { get; set; } = 1024 * 1024;
         public int MaxScriptBytes { get; set; } = 2 * 1024 * 1024;
         public int MaxScriptsPerPage { get; set; } = 24;
+        public int MaxScriptDepth { get; set; } = 2;
         public int MaxRedirects { get; set; } = 5;
         public int MaxIframeDepth { get; set; } = 2;
         public int MaxPlaylistDepth { get; set; } = 3;
