@@ -1,6 +1,7 @@
 using LibVLCSharp.Shared;
 using RadioTray.Application;
 using RadioTray.Application.Logging;
+using RadioTray.Application.Playback;
 using RadioTray.Discovery;
 using RadioTray.Persistence;
 using System;
@@ -34,9 +35,15 @@ namespace RadioTray.Prototype
         private readonly LogPipeline _log;
         private readonly LogSettings _logSettings;
         private DispatcherTimer _logTimer;
-        // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
-        private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
-        private int _playbackRequestId;
+        // Все операции LibVLC (Play/Stop/Pause/Volume и освобождение ресурсов)
+        // сериализуются единым координатором жизненного цикла.
+        private readonly PlaybackLifecycle _lifecycle = new PlaybackLifecycle();
+        // Признаки завершения работы. Изменяются и читаются только на UI-потоке.
+        private bool _shutdownStarted;
+        private bool _shutdownComplete;
+        // Последнее запрошенное значение громкости: применяется под gate,
+        // поэтому быстрые движения ползунка не теряют финальное значение.
+        private int _pendingVolume;
 
         public MainWindow(LogPipeline logPipeline)
         {
@@ -71,7 +78,7 @@ namespace RadioTray.Prototype
                     return new Tuple<RadioLibraryService, string>(service, profile.Name);
                 });
 
-                if (_allowExit)
+                if (_allowExit || _lifecycle.IsShutdownRequested)
                     return;
 
                 _libraryService = bootstrap.Item1;
@@ -131,7 +138,7 @@ namespace RadioTray.Prototype
 
         private void PlayStreamFromWindow(string url)
         {
-            if (_allowExit || string.IsNullOrWhiteSpace(url))
+            if (_allowExit || _lifecycle.IsShutdownRequested || string.IsNullOrWhiteSpace(url))
                 return;
 
             ShowMainWindow();
@@ -154,35 +161,74 @@ namespace RadioTray.Prototype
 
                 // Если пользователь успел завершить приложение во время загрузки,
                 // не оставляем нативный экземпляр висеть в памяти.
-                if (_allowExit)
+                if (_allowExit || _lifecycle.IsShutdownRequested)
                 {
                     initializedLibVlc.Dispose();
                     return;
                 }
 
-                _libVlc = initializedLibVlc;
-                _mediaPlayer = new MediaPlayer(_libVlc);
+                // Значение громкости читается на UI-потоке до любого ожидания gate:
+                // элемент интерфейса недоступен из фонового потока.
+                var initialVolume = (int)VolumeSlider.Value;
 
-                _libVlc.Log += OnLibVlcLog;
-
-                _mediaPlayer.Playing += (sender, args) => SetStatus("Воспроизведение");
-                _mediaPlayer.Paused += (sender, args) => SetStatus("Пауза");
-                _mediaPlayer.Stopped += (sender, args) => SetStatus("Остановлено");
-                _mediaPlayer.EndReached += (sender, args) => SetStatus("Поток завершился");
-                _mediaPlayer.EncounteredError += (sender, args) =>
+                // Публикация нового плеера выполняется под тем же gate, что и
+                // освобождение ресурсов: закрытие окна либо дождётся публикации,
+                // либо мы увидим установленный флаг и освободим экземпляр сами.
+                var published = await _lifecycle.RunIfActiveAsync(() =>
                 {
-                    SetStatus("Ошибка воспроизведения — см. диагностику");
-                    WriteLog(AppLogLevel.Warning, "LibVLC", "LibVLC сообщил об ошибке воспроизведения.");
-                };
+                    _libVlc = initializedLibVlc;
+                    _mediaPlayer = new MediaPlayer(_libVlc);
 
-                _mediaPlayer.Volume = (int)VolumeSlider.Value;
-                _initialized = true;
+                    _libVlc.Log += OnLibVlcLog;
+
+                    // Обработчики событий не обращаются к объектам LibVLC; после
+                    // начала завершения работы они не обновляют интерфейс.
+                    _mediaPlayer.Playing += (sender, args) =>
+                    {
+                        if (!_lifecycle.IsShutdownRequested)
+                            SetStatus("Воспроизведение");
+                    };
+                    _mediaPlayer.Paused += (sender, args) =>
+                    {
+                        if (!_lifecycle.IsShutdownRequested)
+                            SetStatus("Пауза");
+                    };
+                    _mediaPlayer.Stopped += (sender, args) =>
+                    {
+                        if (!_lifecycle.IsShutdownRequested)
+                            SetStatus("Остановлено");
+                    };
+                    _mediaPlayer.EndReached += (sender, args) =>
+                    {
+                        if (!_lifecycle.IsShutdownRequested)
+                            SetStatus("Поток завершился");
+                    };
+                    _mediaPlayer.EncounteredError += (sender, args) =>
+                    {
+                        if (_lifecycle.IsShutdownRequested)
+                            return;
+                        SetStatus("Ошибка воспроизведения — см. диагностику");
+                        WriteLog(AppLogLevel.Warning, "LibVLC", "LibVLC сообщил об ошибке воспроизведения.");
+                    };
+
+                    _mediaPlayer.Volume = initialVolume;
+                    _initialized = true;
+                });
+
+                if (!published)
+                {
+                    // Завершение работы уже началось: свежесозданный экземпляр
+                    // освобождаем здесь, публикация под gate не состоялась.
+                    initializedLibVlc.Dispose();
+                    return;
+                }
+
                 SetStatus("Готов к воспроизведению");
                 WriteLog("LibVLC успешно инициализирован.");
             }
             catch (Exception ex)
             {
-                if (_allowExit)
+                if (_allowExit || _lifecycle.IsShutdownRequested)
                     return;
 
                 SetStatus("Не удалось запустить LibVLC");
@@ -268,34 +314,59 @@ namespace RadioTray.Prototype
             _visualizerWindow.Show();
         }
 
-        private void TogglePause()
+        private async void TogglePause()
         {
+            if (_lifecycle.IsShutdownRequested)
+                return;
+
             if (_mediaPlayer == null || _currentMedia == null)
             {
                 SetStatus("Сначала запустите поток");
                 return;
             }
 
-            if (_mediaPlayer.State == VLCState.Paused)
+            try
             {
-                _mediaPlayer.SetPause(false);
-                SetStatus("Воспроизведение");
-                WriteLog("Пауза снята.");
+                // Пауза сериализована с Play/Stop/громкостью и с освобождением ресурсов:
+                // во время завершения работы обращения к MediaPlayer не выполняются.
+                var applied = await _lifecycle.RunIfActiveAsync(() =>
+                {
+                    if (_mediaPlayer == null || _currentMedia == null)
+                        return;
+
+                    if (_mediaPlayer.State == VLCState.Paused)
+                    {
+                        _mediaPlayer.SetPause(false);
+                        SetStatus("Воспроизведение");
+                        WriteLog("Пауза снята.");
+                    }
+                    else if (_mediaPlayer.IsPlaying)
+                    {
+                        _mediaPlayer.SetPause(true);
+                        SetStatus("Пауза");
+                        WriteLog("Воспроизведение приостановлено.");
+                    }
+                    else
+                    {
+                        SetStatus("Поток ещё не готов к паузе");
+                    }
+                });
+
+                if (!applied)
+                    WriteLog("Пауза не выполнена: приложение завершает работу.");
             }
-            else if (_mediaPlayer.IsPlaying)
+            catch (Exception ex)
             {
-                _mediaPlayer.SetPause(true);
-                SetStatus("Пауза");
-                WriteLog("Воспроизведение приостановлено.");
-            }
-            else
-            {
-                SetStatus("Поток ещё не готов к паузе");
+                WriteLog(AppLogLevel.Error, "Playback", "Ошибка паузы: " + ex);
             }
         }
 
         private async void PlayCurrent()
         {
+            // Новые команды после начала завершения работы не выполняются.
+            if (_lifecycle.IsShutdownRequested)
+                return;
+
             if (!_initialized || _mediaPlayer == null)
             {
                 SetStatus("Аудиодвижок не готов");
@@ -313,44 +384,40 @@ namespace RadioTray.Prototype
             }
 
             // Новая команда вытесняет ожидающее переключение на предыдущий адрес.
-            var requestId = Interlocked.Increment(ref _playbackRequestId);
+            var requestId = _lifecycle.NewRequestId();
             SetStatus("Подключение к потоку…");
             WriteLog("Подключение: " + uri);
 
             try
             {
-                await Task.Run(() =>
+                // Stop/Dispose/Play не блокируют поток интерфейса и не выполняются
+                // одновременно: операция и завершение работы делят один gate.
+                await Task.Run(() => _lifecycle.RunPlaybackRequestAsync(requestId, () =>
                 {
-                    _playbackGate.Wait();
-                    try
-                    {
-                        if (requestId != Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
-                            return;
+                    StopCurrentMedia();
 
-                        // Stop/Dispose/Play не блокируют поток интерфейса и не выполняются одновременно.
-                        StopCurrentMedia();
-                        if (requestId != Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
-                            return;
+                    // Повторная проверка внутри gate: запрос мог быть вытеснен
+                    // более новой командой или начавшимся завершением работы.
+                    if (!_lifecycle.IsCurrentRequest(requestId) || _lifecycle.IsShutdownRequested)
+                        return;
 
-                        var media = new Media(_libVlc, uri);
-                        media.AddOption(":network-caching=1000");
-                        _currentMedia = media;
-                        if (!_mediaPlayer.Play(media))
-                        {
-                            _currentMedia = null;
-                            media.Dispose();
-                            throw new InvalidOperationException("LibVLC не смог начать воспроизведение.");
-                        }
-                    }
-                    finally
+                    if (_libVlc == null || _mediaPlayer == null)
+                        return;
+
+                    var media = new Media(_libVlc, uri);
+                    media.AddOption(":network-caching=1000");
+                    _currentMedia = media;
+                    if (!_mediaPlayer.Play(media))
                     {
-                        _playbackGate.Release();
+                        _currentMedia = null;
+                        media.Dispose();
+                        throw new InvalidOperationException("LibVLC не смог начать воспроизведение.");
                     }
-                });
+                }));
             }
             catch (Exception ex)
             {
-                if (requestId == Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                if (_lifecycle.IsCurrentRequest(requestId))
                     SetStatus("Ошибка запуска потока");
                 WriteLog(AppLogLevel.Error, "Playback", "Ошибка Play: " + ex);
             }
@@ -363,27 +430,26 @@ namespace RadioTray.Prototype
 
         private async void StopPlayback()
         {
+            // Новые команды после начала завершения работы не выполняются.
+            if (_lifecycle.IsShutdownRequested)
+                return;
+
             if (_mediaPlayer == null)
                 return;
 
             // Отменяем ожидающий запуск и ставим остановку в ту же очередь LibVLC.
-            var stopRequestId = Interlocked.Increment(ref _playbackRequestId);
+            var stopRequestId = _lifecycle.NewRequestId();
             SetStatus("Остановка…");
             try
             {
-                await Task.Run(() =>
-                {
-                    _playbackGate.Wait();
-                    try
-                    {
-                        StopCurrentMedia();
-                    }
-                    finally
-                    {
-                        _playbackGate.Release();
-                    }
-                });
-                if (stopRequestId == Interlocked.CompareExchange(ref _playbackRequestId, 0, 0))
+                var stopped = await Task.Run(() =>
+                    _lifecycle.RunPlaybackRequestAsync(stopRequestId, StopCurrentMedia));
+
+                // false — остановка отклонена (устаревший запрос или завершение работы).
+                if (!stopped)
+                    return;
+
+                if (_lifecycle.IsCurrentRequest(stopRequestId))
                     SetStatus("Остановлено");
                 WriteLog("Воспроизведение остановлено пользователем.");
             }
@@ -410,8 +476,32 @@ namespace RadioTray.Prototype
             var volume = (int)Math.Round(VolumeSlider.Value);
             if (VolumeValueText != null)
                 VolumeValueText.Text = volume + "%";
-            if (_mediaPlayer != null)
-                _mediaPlayer.Volume = volume;
+
+            Volatile.Write(ref _pendingVolume, volume);
+            if (_mediaPlayer == null || _lifecycle.IsShutdownRequested)
+                return;
+
+            // Громкость применяется под тем же gate, что и остальные операции плеера:
+            // во время завершения работы обращения к MediaPlayer не выполняются.
+            _ = ApplyVolumeAsync();
+        }
+
+        private async Task ApplyVolumeAsync()
+        {
+            try
+            {
+                // Берётся последнее запрошенное значение: порядок быстрых движений
+                // ползунка не влияет на финальную громкость.
+                await _lifecycle.RunIfActiveAsync(() =>
+                {
+                    if (_mediaPlayer != null)
+                        _mediaPlayer.Volume = Volatile.Read(ref _pendingVolume);
+                });
+            }
+            catch (Exception ex)
+            {
+                WriteLog(AppLogLevel.Warning, "Playback", "Не удалось изменить громкость: " + ex.Message);
+            }
         }
 
         private void Window_StateChanged(object sender, EventArgs e)
@@ -426,11 +516,18 @@ namespace RadioTray.Prototype
             {
                 e.Cancel = true;
                 HideToTray();
+                return;
             }
-            else
-            {
-                Cleanup();
-            }
+
+            // Окончательное закрытие разрешается только после освобождения ресурсов
+            // (см. FinishShutdown): до этого каждый запрос закрытия отменяется.
+            if (_shutdownComplete)
+                return;
+
+            // Первый и все повторные запросы: закрытие откладывается, а ровно одна
+            // процедура завершения работы запускается в RequestShutdown.
+            e.Cancel = true;
+            RequestShutdown();
         }
 
         private void HideToTray()
@@ -449,99 +546,115 @@ namespace RadioTray.Prototype
 
         private void ExitApplication()
         {
+            // Запуск завершения выполняется в Window_Closing: он единственный
+            // перехватывает запрос закрытия и запускает процедуру очистки.
             _allowExit = true;
             Close();
         }
 
-        private void Cleanup()
+        /// <summary>
+        /// Первый запрос завершения работы: устанавливает единый флаг, инвалидирует
+        /// отложенные запросы воспроизведения и запускает единственную процедуру
+        /// очистки. Повторные запросы закрытия к ней просто присоединяются.
+        /// </summary>
+        private void RequestShutdown()
         {
-            // 1. Останавливаем обновление окна и отписываемся от журнала LibVLC,
-            //    чтобы при освобождении нативного движка не пришли новые записи.
+            _lifecycle.RequestShutdown();
+
+            if (_shutdownStarted)
+                return;
+
+            _shutdownStarted = true;
+            StartShutdown();
+        }
+
+        /// <summary>
+        /// Процедура завершения работы. Порядок: UI-шаги (визуализатор, таймер журнала,
+        /// значок трея), затем асинхронное ожидание gate — UI-поток не блокируется, —
+        /// освобождение LibVLC строго под gate, сброс журнала и только после этого
+        /// окончательное закрытие окна через Dispatcher.
+        /// </summary>
+        private async void StartShutdown()
+        {
             try
             {
-                if (_visualizerWindow != null)
+                // UI-привязанные шаги выполняются синхронно, до первого await.
+                try
                 {
-                    _visualizerWindow.Close();
-                    _visualizerWindow = null;
+                    if (_visualizerWindow != null)
+                    {
+                        _visualizerWindow.Close();
+                        _visualizerWindow = null;
+                    }
                 }
-                if (_logTimer != null)
+                catch (Exception ex)
                 {
-                    _logTimer.Stop();
-                    _logTimer = null;
+                    WriteLog(AppLogLevel.Warning, "Shutdown", "Не удалось закрыть визуализатор: " + ex.Message);
                 }
-            }
-            catch
-            {
-                // Таймер мог быть уже остановлен.
-            }
 
-            try
-            {
-                if (_libVlc != null)
-                    _libVlc.Log -= OnLibVlcLog;
-            }
-            catch
-            {
-                // Отписка не должна мешать освобождению ресурсов.
-            }
+                try
+                {
+                    if (_logTimer != null)
+                    {
+                        _logTimer.Stop();
+                        _logTimer = null;
+                    }
+                }
+                catch
+                {
+                    // Таймер мог быть уже остановлен.
+                }
 
-            try
-            {
-                if (_mediaPlayer != null)
-                    _mediaPlayer.Stop();
+                DisposeTrayIcon();
 
-                if (_currentMedia != null)
+                WriteLog("Завершение: жду текущую операцию воспроизведения, чтобы безопасно освободить LibVLC…");
+
+                // Ожидание gate выполняется асинхронно и вне UI-потока: операции,
+                // уже держащие gate, успевают завершиться до освобождения ресурсов.
+                var shutdownTask = Task.Run(() => _lifecycle.RunShutdownAsync(BuildReleaseSteps()));
+
+                // Диагностика долгого ожидания: таймаут не отменяет ожидание и не
+                // запускает параллельный Dispose — только пишет предупреждение в журнал.
+                var finished = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(10)))
+                    .ConfigureAwait(false);
+                if (finished != shutdownTask)
                 {
-                    _currentMedia.Dispose();
-                    _currentMedia = null;
+                    WriteLog(AppLogLevel.Warning, "Shutdown",
+                        "Операция воспроизведения не завершается дольше 10 секунд; " +
+                        "продолжаю ждать перед освобождением LibVLC.");
                 }
-                if (_mediaPlayer != null)
-                {
-                    _mediaPlayer.Dispose();
-                    _mediaPlayer = null;
-                }
-                if (_libVlc != null)
-                {
-                    _libVlc.Dispose();
-                    _libVlc = null;
-                }
+
+                await shutdownTask;
+                WriteLog("Завершение: ресурсы освобождены, окно закрывается.");
             }
             catch (Exception ex)
             {
-                WriteLog(AppLogLevel.Error, "Playback", "Ошибка освобождения ресурсов: " + ex.Message);
+                WriteLog(AppLogLevel.Error, "Shutdown", "Ошибка при освобождении ресурсов: " + ex);
             }
-
-            if (_discoveryHttpClient != null)
+            finally
             {
-                _discoveryHttpClient.Dispose();
-                _discoveryHttpClient = null;
+                FinishShutdown();
             }
+        }
 
-            if (_trayIcon != null)
-            {
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-                _trayIcon = null;
-            }
-
-            if (_ownsTrayAppIcon && _trayAppIcon != null)
-            {
-                _trayAppIcon.Dispose();
-                _trayAppIcon = null;
-                _ownsTrayAppIcon = false;
-            }
-
+        /// <summary>
+        /// Финальный шаг завершения: дописывает журнал и закрывает окно ровно один раз
+        /// через UI Dispatcher. Выполняется после освобождения ресурсов (в том числе
+        /// если освобождение завершилось с ошибками).
+        /// </summary>
+        private void FinishShutdown()
+        {
             WriteLog("Журнал: окно закрывается, последние записи сбрасываются на диск.");
 
-            // 2. Дописываем накопленное в окно и на диск: фоновая очередь не должна
-            //    потерять последние строки при выходе.
+            // Последний пакет записей в окно: окно ещё открыто, поэтому обращение
+            // к элементам интерфейса выполняется через Dispatcher.
             try
             {
-                PumpLog();
+                Dispatcher.Invoke((Action)PumpLog);
             }
             catch
             {
-                // Окно уже может быть недоступно.
+                // Диспетчер мог уже остановиться.
             }
 
             try
@@ -552,12 +665,119 @@ namespace RadioTray.Prototype
             {
                 // Сброс не критичен: фоновая запись отключится сама.
             }
+
+            try
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+                {
+                    _shutdownComplete = true;
+                    Close();
+                }));
+            }
+            catch
+            {
+                // Диспетчер недоступен: приложение завершается штатным для WPF способом.
+            }
+        }
+
+        /// <summary>
+        /// Освобождает значок системного трея на UI-потоке: новые команды из меню
+        /// трея после начала завершения работы не приходят.
+        /// </summary>
+        private void DisposeTrayIcon()
+        {
+            try
+            {
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+
+                if (_ownsTrayAppIcon && _trayAppIcon != null)
+                {
+                    _trayAppIcon.Dispose();
+                    _trayAppIcon = null;
+                    _ownsTrayAppIcon = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteLog(AppLogLevel.Warning, "Shutdown", "Не удалось освободить значок трея: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Шаги освобождения LibVLC и связанных ресурсов. Выполняются последовательно
+        /// под gate; каждый шаг в отдельной попытке, поэтому исключение одного из них
+        /// не оставляет остальные ресурсы неосвобождёнными.
+        /// </summary>
+        private PlaybackReleaseStep[] BuildReleaseSteps()
+        {
+            return new[]
+            {
+                // 1. Отписка от журнала LibVLC — при освобождении нативного движка
+                //    новые записи не должны приходить.
+                new PlaybackReleaseStep("Отписка от журнала LibVLC", () =>
+                {
+                    var libVlc = _libVlc;
+                    if (libVlc != null)
+                        libVlc.Log -= OnLibVlcLog;
+                }),
+
+                // 2. Остановка воспроизведения до освобождения объектов.
+                new PlaybackReleaseStep("Остановка воспроизведения", () =>
+                {
+                    var player = _mediaPlayer;
+                    if (player != null)
+                        player.Stop();
+                }),
+
+                new PlaybackReleaseStep("Освобождение Media", () =>
+                {
+                    var media = _currentMedia;
+                    _currentMedia = null;
+                    if (media != null)
+                        media.Dispose();
+                }),
+
+                new PlaybackReleaseStep("Освобождение MediaPlayer", () =>
+                {
+                    var player = _mediaPlayer;
+                    _mediaPlayer = null;
+                    if (player != null)
+                        player.Dispose();
+                }),
+
+                new PlaybackReleaseStep("Освобождение LibVLC", () =>
+                {
+                    var libVlc = _libVlc;
+                    _libVlc = null;
+                    if (libVlc != null)
+                        libVlc.Dispose();
+                }),
+
+                new PlaybackReleaseStep("Остановка HTTP-клиента discovery", () =>
+                {
+                    var httpClient = _discoveryHttpClient;
+                    _discoveryHttpClient = null;
+                    if (httpClient != null)
+                        httpClient.Dispose();
+                }),
+
+                new PlaybackReleaseStep("Завершение работы плеера", () => { _initialized = false; })
+            };
         }
 
         private void SetStatus(string value)
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                // После окончательного закрытия окна элементы интерфейса не трогаем.
+                if (_shutdownComplete)
+                    return;
+
                 StatusText.Text = value;
                 if (_trayIcon != null)
                     _trayIcon.Text = value.Length > 63 ? value.Substring(0, 60) + "..." : "RadioTray — " + value;
