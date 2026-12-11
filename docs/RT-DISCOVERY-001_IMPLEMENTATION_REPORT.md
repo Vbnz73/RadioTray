@@ -536,3 +536,84 @@ SSRF-защита (`SafeHttpDiscoveryClient.ValidatePublicHttpUriAsync` — не
 
 **[непроверенное]** фактическая компиляция и прогон всех 130 тестов; поведение на реальных
 сайтах. Данный раздел — результат анализа кода и статических проверок, а не прогона тестов.
+
+## 14. Доработка RT-DISCOVERY-001-R11–R12 (третий этап по результатам независимого ревью)
+
+Изменённые файлы: `IDiscoveryHttpClient.cs`, `SafeHttpDiscoveryClient.cs`,
+`JsonApiResolver.cs` (код), `FakeDiscoveryHttpClient.cs` (тестовая инфраструктура),
+`JsonApiDiscoveryTests.cs`, `SafeHttpDiscoveryClientTests.cs` (тесты).
+
+### R11. Проверка каждого redirect-hop до сетевого обращения
+
+- `IDiscoveryHttpClient.GetAsync` получил параметр `Func<Uri, bool>? isHopAllowed` —
+  политику допустимости перехода. Вызывается для **каждого** redirect-hop **до** сетевого
+  обращения и **до** расходования бюджетного слота: запрещённый hop не получает ни
+  запроса, ни слота (`false` → `InvalidOperationException`, цепочка редиректов прерывается —
+  обход через несколько переходов невозможен).
+- `SafeHttpDiscoveryClient`: порядок для hop'а — политика (`isHopAllowed`) → слот бюджета
+  (`tryAcquireRequestSlot`) → SSRF-фильтр (`ValidatePublicHttpUriAsync`) → отправка.
+  Проверки SSRF/публичности IP сохранены без изменений; R6-обработка отмены/timeout не
+  менялась. Добавлен тестовый конструктор `SafeHttpDiscoveryClient(options, HttpClient)`
+  (не владеет переданным клиентом) — для проверки фактического списка сетевых обращений.
+- `JsonApiResolver` передаёт в `GetAsync` политику `CatalogUrlPolicy.IsSameOrigin(hop, PageUri)`:
+  same-origin проверяется каждым hop'ом до отправки (финальная проверка `FinalUri` сохранена
+  как вторая линия обороны). Страницы и 1.FM политику не передают — их поведение не менялось.
+- `FakeDiscoveryHttpClient` воспроизводит контракт клиента: политика → слот → факт hop-запроса
+  (разрешённый hop-адрес попадает в `RequestedUris` — тесты видят фактический список запросов).
+
+Тесты R11 (+9, из них +3 unit клиента и +6 engine):
+1. `SameOriginRedirectHopIsAllowedAndExecuted` — same-origin hop разрешён, оба адреса в логе;
+2. `CrossOriginRedirectHopIsBlockedBeforeHttpRequest` — unit: чужой origin отсутствует в
+   фактическом логе `HttpMessageHandler` (только исходный запрос);
+3. `RedirectHopToPrivateAddressIsBlockedBeforeHttpRequest` — unit: hop на `127.0.0.1`
+   блокируется SSRF-фильтром до отправки (в логе только исходный адрес);
+4. `Engine_SameOriginApiRedirectIsAllowedAndLogged` — поток найден, hop в `RequestedUris`;
+5. `Engine_CrossOriginApiRedirectBlockedBeforeHttpRequest` — `evil.test` отсутствует в
+   `RequestedUris`, кандидатов нет, предупреждение «редирект на другой origin»;
+6. `Engine_BlockedCrossOriginDoesNotAffectSafeEndpoint` — заблокированный endpoint не мешает
+   безопасному (в логе: safe-хоп есть, evil нет);
+7. `Engine_MultipleSameOriginRedirectsWithinBudget` — цепочка из3 same-origin переходов
+   в пределах `MaxRequests=6`, итоговый адрес в логе, без предупреждения о лимите;
+8. `Engine_UserCancellationDuringApiRedirectDoesNotLeakProtectedHop` — отмена → `Cancelled`
+   (R6), hop на чужой origin не выполняется;
+9. `Engine_ApiTimeoutIsNotUserCancellationWithHopProtection` — timeout API → не `Cancelled`
+   (R6), чужой origin не запрошен.
+
+Требования «hop в общем бюджете» и «при исчерпании hop не выполняется» покрыты
+существующими R7-тестами `Engine_RedirectHopsCountAgainstBudget` и
+`Engine_RedirectHopIsSkippedWhenBudgetExhausted` (не изменялись).
+
+### R12. Вычисляемые имена свойств в fetch
+
+- `IsSafeGetFetch` при извлечении объекта options отслеживает позицию ключа
+  (`{`/`,` → ожидается ключ, `:` → ожидается значение): `[` в позиции ключа —
+  вычисляемое имя свойства (`['method']: …`). Любое такое имя блокируется с
+  предупреждением «…вычисляемым именем свойства options…» **до** проверок значения:
+  `['method']: 'POST'`, `['method']: 'GET'` и `['method']: dynamicValue` — все блокируются.
+- Существующие блокировки сохранены: spread (R10), динамический `method`, необъектный и
+  нераспознаваемый options (R5). Разрешаются: `fetch()` без второго аргумента, `{}`,
+  `method:'GET'` без spread. `getJSON`/`axios.get` не менялись; JavaScript не исполняется.
+
+Тесты R12 (+4): `FindEndpoints_ComputedPropertyNamePostIsBlocked`,
+`FindEndpoints_ComputedPropertyNameGetIsBlocked`,
+`FindEndpoints_ComputedPropertyNameWithDynamicValueIsBlocked`,
+`FindEndpoints_AmbiguousOptionsVariantsAreSkipped` (необъектный, нераспознаваемый,
+вычисляемый ключ — каждый с предупреждением).
+Положительные сценарии (без второго аргумента, `{}`, `method:'GET'`, getJSON, axios.get)
+покрыты существующими тестами R5/R10 — не удалялись и не ослаблялись; «небезопасный не
+мешает безопасному» — существующий `FindEndpoints_SafeGetNotBlockedByUnsafeSpreadEndpoint`.
+
+### Регрессионная проверка (§4 задания)
+
+**[синтаксис]** tree-sitter — 26/26 файлов чисты (после R11–R12).
+**[статический анализ]**: R1–R5 (отмена, общий бюджет, частичные результаты, группировка
+JSON, методы fetch), R6 (отмена/timeout), R7 (слот до отправки hop'а — политика поставлена
+перед слотом), R8 (sitemap), R9 (роли станций/потоков), R10 (spread) — правками не
+затронуты или сохранены; SSRF `IsPublicAddress` не изменялся; поддержка 1.FM и Triton
+не менялась (OneFmStreamResolver — только неизменённый вызов GetAsync с необязательными
+параметрами). Старые тесты не удалялись и не изменялись: правки тестов — только
+`FakeDiscoveryHttpClient` (расширение контракта) и добавления в два файла тестов.
+**[сборка]** и **[автотесты] НЕ выполнялись** — `dotnet`/`mono`/`msbuild` отсутствуют (§7);
+статический подсчёт: Discovery.Tests **143** `[TestMethod]` (+13 в этой доработке) — не прогон.
+**[ручной]** live-проверки не выполнялись.
+**[непроверенное]** фактическая компиляция и прогон; поведение на реальных сайтах.
