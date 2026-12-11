@@ -95,9 +95,9 @@ namespace RadioTray.Discovery
                 try
                 {
                     var document = await context.Http
-                        .GetAsync(endpoint, context.Options.MaxPageBytes, cancellationToken)
+                        .GetAsync(endpoint, context.Options.MaxPageBytes, cancellationToken,
+                            context.Budget.TryBeginRequest)
                         .ConfigureAwait(false);
-                    context.Budget.RecordRedirects(document.RedirectCount);
                     context.Budget.TryVisit(document.FinalUri.AbsoluteUri);
 
                     // Каждый редирект уже проверен клиентом; итоговый адрес дополнительно
@@ -114,6 +114,11 @@ namespace RadioTray.Discovery
 
                     var parsed = ParseJsonStreams(document.GetText(), context.PageUri, endpoint);
                     results.AddRange(parsed);
+                }
+                catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Timeout отдельного запроса к API — предупреждение, а не отмена сеанса.
+                    AddWarning(context.Warnings, "Не удалось получить обнаруженный API (" + endpoint.Host + "): " + ex.Message);
                 }
                 catch (OperationCanceledException)
                 {
@@ -200,8 +205,10 @@ namespace RadioTray.Discovery
                 return false;
             }
 
-            // Извлекаем объект options с учётом вложенных скобок и строк.
+            // Извлекаем объект options с учётом вложенных скобок и строк; заодно фиксируем
+            // spread-оператор вне строк (может переопределить метод).
             var depth = 0;
+            var spread = false;
             var start = position;
             var limit = Math.Min(text.Length, start + 800);
             var quote = '\0';
@@ -230,6 +237,12 @@ namespace RadioTray.Discovery
                     if (depth == 0)
                         break;
                 }
+                else if (character == '.' && index + 2 < limit &&
+                         text[index + 1] == '.' && text[index + 2] == '.')
+                {
+                    spread = true;
+                    index += 2;
+                }
             }
 
             if (depth != 0 || index >= limit)
@@ -239,6 +252,14 @@ namespace RadioTray.Discovery
             }
 
             var options = text.Substring(start, index - start + 1);
+
+            // Spread (в т.ч. после method:'GET' или перед ним) может содержать или переопределить
+            // method — гарантировать безопасность нельзя, вызов пропускается.
+            if (spread)
+            {
+                warning = "Обнаружен fetch() с оператором spread — метод запроса определить нельзя, вызов пропущен.";
+                return false;
+            }
 
             var literal = MethodLiteralRegex.Match(options);
             if (literal.Success)
@@ -311,7 +332,7 @@ namespace RadioTray.Discovery
                 {
                     var root = new StationGroup();
                     context.Groups.Add(root);
-                    Walk(document.RootElement, root, context, 0);
+                    Walk(document.RootElement, root, false, context, 0);
                 }
             }
             catch (JsonException)
@@ -329,7 +350,52 @@ namespace RadioTray.Discovery
             return results;
         }
 
-        private static void Walk(JsonElement element, StationGroup inherited, WalkContext context, int depth)
+        // Свойства-коллекции потоков: объекты внутри них — потоки станции,
+        // даже если у них есть собственные id и name (метки качества).
+        private static readonly string[] StreamCollectionKeys =
+        {
+            "streams", "stream_list", "streamList", "streamUrls", "stream_urls",
+            "urls", "formats", "qualities", "variants", "sources", "endpoints",
+            "bitrates", "resolutions", "files"
+        };
+
+        private static bool IsStreamCollectionProperty(string propertyName)
+        {
+            return StreamCollectionKeys.Contains(propertyName, StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Есть ли в объекте прямая строка-URL, похожая на поток.</summary>
+        private static bool HasDirectStreamUrl(JsonElement element, WalkContext context)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (property.Value.ValueKind != JsonValueKind.String)
+                    continue;
+
+                var raw = property.Value.GetString();
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                if (HtmlDiscoveryParser.TryResolveHttpUrl(raw, context.PageUri, out var uri) &&
+                    HtmlDiscoveryParser.IsLikelyStreamUrl(uri, string.Empty))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Рекурсивный разбор JSON с различением трёх ролей объектов:
+        /// объект станции (id/name вне потокового контекста — образует группу),
+        /// объект потока (прямой URL внутри потокового контекста — попадает в группу-владелец,
+        /// даже при собственных id и name) и обычный контейнер (URL — в наследованную группу).
+        /// </summary>
+        private static void Walk(
+            JsonElement element,
+            StationGroup inherited,
+            bool streamContext,
+            WalkContext context,
+            int depth)
         {
             if (depth > MaxJsonDepth || context.TotalStreams >= MaxStreamsPerStation * MaxStationGroups)
                 return;
@@ -338,38 +404,77 @@ namespace RadioTray.Discovery
             {
                 case JsonValueKind.Object:
                 {
-                    // Ближайший объект-контейнер с идентификатором или названием — станция.
-                    var stationId = GetStringProperty(element, IdKeys);
+                    var stationId = GetStationId(element);
                     var name = GetStringProperty(element, NameKeys);
-                    StationGroup? group = inherited;
+                    var hasDirectStream = HasDirectStreamUrl(element, context);
 
-                    if (stationId != null)
+                    if (streamContext && hasDirectStream)
                     {
-                        group = context.Groups.FirstOrDefault(existing =>
-                                    existing.StationId != null &&
-                                    string.Equals(existing.StationId, stationId, StringComparison.Ordinal))
-                                ?? CreateGroup(context, stationId, name);
-                        if (group != null && group.Name == null && name != null)
-                            group.Name = name;
+                        // Объект потока: его id и name — метки качества, а не новая станция.
+                        var streamLabel = GetStringProperty(element, LabelKeys) ?? name;
+                        foreach (var property in element.EnumerateObject())
+                        {
+                            if (property.Value.ValueKind == JsonValueKind.String)
+                                TryAddStream(context, inherited, property.Value.GetString(), streamLabel);
+                            else if (property.Value.ValueKind == JsonValueKind.Object ||
+                                     property.Value.ValueKind == JsonValueKind.Array)
+                                Walk(property.Value, inherited, true, context, depth + 1);
+                        }
+
+                        break;
                     }
-                    else if (name != null)
+
+                    if (!streamContext && (stationId != null || name != null))
                     {
-                        // Каждый объект с названием — отдельный контейнер станции: так две разные
-                        // станции с одинаковым названием не сливаются в одну.
-                        group = CreateGroup(context, null, name);
+                        // Объект станции: глобальная группа по id, либо отдельный контейнер по
+                        // названию (две разные станции с одинаковым названием не сливаются).
+                        StationGroup? group;
+                        if (stationId != null)
+                        {
+                            group = context.Groups.FirstOrDefault(existing =>
+                                        existing.StationId != null &&
+                                        string.Equals(existing.StationId, stationId, StringComparison.Ordinal))
+                                    ?? CreateGroup(context, stationId, name);
+                            if (group != null && group.Name == null && name != null)
+                                group.Name = name;
+                        }
+                        else
+                        {
+                            group = CreateGroup(context, null, name);
+                        }
+
+                        if (group == null)
+                            return;
+
+                        foreach (var property in element.EnumerateObject())
+                        {
+                            if (property.Value.ValueKind == JsonValueKind.String)
+                                TryAddStream(context, group, property.Value.GetString(), null);
+                            else if (property.Value.ValueKind == JsonValueKind.Object ||
+                                     property.Value.ValueKind == JsonValueKind.Array)
+                            {
+                                Walk(property.Value, group,
+                                    IsStreamCollectionProperty(property.Name), context, depth + 1);
+                            }
+                        }
+
+                        break;
                     }
 
-                    if (group == null)
-                        return;
-
-                    var label = GetStringProperty(element, LabelKeys);
+                    // Обычный контейнер (или контейнер в потоковом контексте без прямого URL):
+                    // не создаёт станцию, URL попадают в наследованную группу.
+                    var containerLabel = GetStringProperty(element, LabelKeys);
                     foreach (var property in element.EnumerateObject())
                     {
                         if (property.Value.ValueKind == JsonValueKind.String)
-                            TryAddStream(context, group, property.Value.GetString(), label);
+                            TryAddStream(context, inherited, property.Value.GetString(), containerLabel);
                         else if (property.Value.ValueKind == JsonValueKind.Object ||
                                  property.Value.ValueKind == JsonValueKind.Array)
-                            Walk(property.Value, group, context, depth + 1);
+                        {
+                            Walk(property.Value, inherited,
+                                streamContext || IsStreamCollectionProperty(property.Name),
+                                context, depth + 1);
+                        }
                     }
 
                     break;
@@ -377,7 +482,7 @@ namespace RadioTray.Discovery
 
                 case JsonValueKind.Array:
                     foreach (var item in element.EnumerateArray())
-                        Walk(item, inherited, context, depth + 1);
+                        Walk(item, inherited, streamContext, context, depth + 1);
                     break;
 
                 case JsonValueKind.String:

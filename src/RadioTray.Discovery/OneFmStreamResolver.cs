@@ -44,14 +44,19 @@ namespace RadioTray.Discovery
 
             try
             {
-                var document = await context.Http.GetAsync(apiUri, context.Options.MaxPageBytes, cancellationToken)
-                    .ConfigureAwait(false);
-                context.Budget.RecordRedirects(document.RedirectCount);
+                var document = await context.Http.GetAsync(apiUri, context.Options.MaxPageBytes,
+                    cancellationToken, context.Budget.TryBeginRequest).ConfigureAwait(false);
                 context.Budget.TryVisit(document.FinalUri.AbsoluteUri);
                 var candidates = OneFmCatalogParser.Parse(document.GetText(), context.PageUri);
                 if (candidates.Count == 0)
                     context.Warnings.Add("API 1.FM ответил, но в каталоге не найдено ни одного канала с адресом потока.");
                 return candidates;
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Timeout запроса каталога 1.FM — предупреждение, а не отмена сеанса.
+                context.Warnings.Add("Не удалось получить каталог 1.FM: " + ex.Message);
+                return new List<StationCandidate>();
             }
             catch (OperationCanceledException)
             {

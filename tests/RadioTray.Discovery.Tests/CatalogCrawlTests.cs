@@ -297,6 +297,15 @@ namespace RadioTray.Discovery.Tests
             fake.Add(new Uri("https://catalog.test/radio/two"), "text/html",
                 "<html><body><article data-station-name='Two'>" +
                 "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+            // Sitemap обходится и при частичных результатах; URL те же — дедупликация без warning.
+            fake.Add(new Uri("https://catalog.test/robots.txt"), "text/plain",
+                "User-agent: *\nSitemap: https://catalog.test/sitemap.xml\n");
+            fake.Add(new Uri("https://catalog.test/sitemap.xml"), "application/xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">" +
+                "<url><loc>https://catalog.test/radio/one</loc></url>" +
+                "<url><loc>https://catalog.test/radio/two</loc></url>" +
+                "</urlset>");
 
             var result = await new RadioDiscoveryEngine(fake)
                 .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
@@ -341,8 +350,8 @@ namespace RadioTray.Discovery.Tests
                 "Найдены две станции без дубликатов.");
             Assert.AreEqual(1, fake.RequestedUris.Count(uri => uri == station.AbsoluteUri),
                 "Повторная ссылка на ту же страницу не создаёт повторного запроса.");
-            Assert.AreEqual(2, fake.RequestedUris.Count,
-                "Запрошены только стартовая и одна уникальная дочерняя страница. Запрошено: " +
+            Assert.AreEqual(fake.RequestedUris.Count, fake.RequestedUris.Distinct().Count(),
+                "Никакой URL не запрашивается повторно (robots/sitemap не задваиваются). Запрошено: " +
                 string.Join(", ", fake.RequestedUris));
         }
 
@@ -408,6 +417,142 @@ namespace RadioTray.Discovery.Tests
             Assert.IsTrue(fake.RequestedUris.Any(uri =>
                     uri == "https://catalog.test/radio/b"),
                 "Страница B должна быть запрошена со страницы A, содержащей поток.");
+        }
+
+        [TestMethod]
+        public async Task Engine_SitemapFindsStationsWhenStartPageHasStream()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "</body></html>");
+            fake.Add(new Uri("https://catalog.test/robots.txt"), "text/plain",
+                "User-agent: *\nSitemap: https://catalog.test/sitemap.xml\n");
+            fake.Add(new Uri("https://catalog.test/sitemap.xml"), "application/xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">" +
+                "<url><loc>https://catalog.test/radio/one</loc></url>" +
+                "<url><loc>https://catalog.test/radio/two</loc></url>" +
+                "</urlset>");
+            fake.Add(new Uri("https://catalog.test/radio/one"), "text/html",
+                "<html><body><article data-station-name='One'>" +
+                "<audio src='https://cdn.test/one.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/two"), "text/html",
+                "<html><body><article data-station-name='Two'>" +
+                "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(3, result.Session.Candidates.Count,
+                "Стартовый поток и две станции из sitemap должны быть найдены все три. Найдено: " +
+                string.Join(", ", result.Session.Candidates.Select(item => item.Name)));
+            Assert.IsTrue(fake.RequestedUris.Any(uri =>
+                    uri == "https://catalog.test/radio/one"),
+                "Страница станции из sitemap запрашивается при частичных результатах.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri =>
+                    uri == "https://catalog.test/radio/two"));
+        }
+
+        [TestMethod]
+        public async Task Engine_SitemapUnavailableKeepsPartialResultWithoutError()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "</body></html>");
+            // robots.txt и sitemap.xml недоступны (фикстур нет).
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Найденный на стартовой странице поток сохраняется.");
+            Assert.AreNotEqual(DiscoverySessionStatus.Failed, result.Session.Status,
+                "Недоступный sitemap не должен завершать анализ ошибкой. Статус: " +
+                result.Session.Status + "; предупреждения: " + string.Join(" | ", result.Warnings));
+            Assert.AreNotEqual(DiscoverySessionStatus.Cancelled, result.Session.Status);
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("Не удалось получить Sitemap")),
+                "Недоступный sitemap фиксируется предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_SitemapUrlLimitStillAppliesWithPartialResults()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "</body></html>");
+            fake.Add(new Uri("https://catalog.test/robots.txt"), "text/plain",
+                "User-agent: *\nSitemap: https://catalog.test/sitemap.xml\n");
+            fake.Add(new Uri("https://catalog.test/sitemap.xml"), "application/xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">" +
+                "<url><loc>https://catalog.test/radio/one</loc></url>" +
+                "<url><loc>https://catalog.test/radio/two</loc></url>" +
+                "</urlset>");
+            fake.Add(new Uri("https://catalog.test/radio/one"), "text/html",
+                "<html><body><article data-station-name='One'>" +
+                "<audio src='https://cdn.test/one.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/two"), "text/html",
+                "<html><body><article data-station-name='Two'>" +
+                "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+
+            var options = new DiscoveryOptions { MaxSitemapUrls = 1 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит URL из sitemap")),
+                "Лимит sitemap действует и при частичных результатах. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Стартовый поток и только первый URL sitemap в пределах лимита.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/radio/two", StringComparison.Ordinal)),
+                "Второй URL sitemap за пределами лимита не запрашивается.");
+        }
+
+        [TestMethod]
+        public async Task Engine_SitemapStationUrlIsNotRequestedTwice()
+        {
+            var root = new Uri("https://catalog.test/");
+            var station = new Uri("https://catalog.test/radio/x");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "<a href='/radio/x'>X</a></body></html>");
+            fake.Add(new Uri("https://catalog.test/robots.txt"), "text/plain",
+                "User-agent: *\nSitemap: https://catalog.test/sitemap.xml\n");
+            fake.Add(new Uri("https://catalog.test/sitemap.xml"), "application/xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">" +
+                "<url><loc>https://catalog.test/radio/x</loc></url>" +
+                "</urlset>");
+            fake.Add(station, "text/html",
+                "<html><body><article data-station-name='X'>" +
+                "<audio src='https://cdn.test/x.mp3'></audio></article></body></html>");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count);
+            Assert.AreEqual(1, fake.RequestedUris.Count(uri => uri == station.AbsoluteUri),
+                "Страница, указанная и в ссылке, и в sitemap, запрашивается только один раз.");
+            Assert.AreEqual(fake.RequestedUris.Count, fake.RequestedUris.Distinct().Count(),
+                "Нет повторных сетевых ходов. Запрошено: " + string.Join(", ", fake.RequestedUris));
         }
     }
 }

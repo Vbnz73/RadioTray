@@ -75,12 +75,11 @@ namespace RadioTray.Discovery
                 var startResult = await DiscoverUriAsync(startUri, session, warnings, budget, 0, 0,
                     suppressNoStreamWarning: true, cancellationToken).ConfigureAwait(false);
 
-                // Этап A: ограниченный обход каталога по внутренним ссылкам — запускается и при
-                // частичных результатах (дочерние страницы могут содержать дополнительные станции).
-                // Полный обход по sitemap выполняется, когда на стартовой странице потоков нет.
+                // Этап A: ограниченный обход каталога — внутренние ссылки и sitemap выполняются
+                // всегда при HTML-стартовой странице, в том числе при частичных результатах:
+                // другие станции могут быть указаны только в sitemap.
                 if (startResult != null && startResult.Html != null)
                     await DiscoverCatalogAsync(startUri, startResult, session, warnings, budget,
-                        includeSitemap: session.Candidates.Count == 0,
                         cancellationToken).ConfigureAwait(false);
 
                 if (session.Candidates.Count == 0)
@@ -101,10 +100,17 @@ namespace RadioTray.Discovery
                     ? DiscoverySessionStatus.Completed
                     : DiscoverySessionStatus.CompletedWithWarnings;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 session.Status = DiscoverySessionStatus.Cancelled;
                 warnings.Add("Анализ отменён.");
+            }
+            catch (OperationCanceledException ex)
+            {
+                // OCE при неотменённом пользовательском токене — внутренняя отмена (HTTP timeout),
+                // а не отмена пользователя: сеанс не получает статус Cancelled.
+                session.Status = DiscoverySessionStatus.Failed;
+                warnings.Add("Не удалось завершить анализ (внутренний тайм-аут запроса): " + ex.Message);
             }
             catch (Exception ex)
             {
@@ -150,13 +156,21 @@ namespace RadioTray.Discovery
             try
             {
                 var limit = IsPlaylistUri(uri) ? _options.MaxPlaylistBytes : _options.MaxPageBytes;
-                document = await _http.GetAsync(uri, limit, cancellationToken).ConfigureAwait(false);
-                budget.RecordRedirects(document.RedirectCount);
+                // Первый сетевой ход оплачивается здесь; redirect-хопы клиент запрашивает сам.
+                document = await _http.GetAsync(uri, limit, cancellationToken, budget.TryBeginRequest)
+                    .ConfigureAwait(false);
                 budget.TryVisit(document.FinalUri.AbsoluteUri);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Внутренняя отмена при неотменённом пользовательском токене (HTTP timeout) —
+                // ошибка этого запроса, а не отмена всего анализа.
+                warnings.Add(uri.Host + ": " + ex.Message);
+                return null;
             }
             catch (OperationCanceledException)
             {
-                // Отмена — не ошибка анализа: пробрасывается наверх, статус сеанса становится Cancelled.
+                // Пользовательская отмена: пробрасывается наверх, статус сеанса становится Cancelled.
                 throw;
             }
             catch (Exception ex)
@@ -278,9 +292,8 @@ namespace RadioTray.Discovery
                 processed++;
                 try
                 {
-                    var document = await _http.GetAsync(scriptUri, _options.MaxScriptBytes, cancellationToken)
-                        .ConfigureAwait(false);
-                    budget.RecordRedirects(document.RedirectCount);
+                    var document = await _http.GetAsync(scriptUri, _options.MaxScriptBytes,
+                        cancellationToken, budget.TryBeginRequest).ConfigureAwait(false);
                     budget.TryVisit(document.FinalUri.AbsoluteUri);
                     var scriptText = document.GetText();
 
@@ -310,6 +323,10 @@ namespace RadioTray.Discovery
                         }
                     }
                 }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Timeout отдельного модуля не должен останавливать поиск по остальным файлам.
+                }
                 catch (OperationCanceledException)
                 {
                     throw;
@@ -331,7 +348,6 @@ namespace RadioTray.Discovery
             DiscoverySession session,
             IList<string> warnings,
             CrawlBudget budget,
-            bool includeSitemap,
             CancellationToken cancellationToken)
         {
             if (budget.IsExhausted())
@@ -344,10 +360,10 @@ namespace RadioTray.Discovery
                 ? _htmlParser.GetLinkUris(startResult.Html, startResult.FinalUri)
                 : new List<Uri>();
 
-            var sitemapUrls = includeSitemap
-                ? await CollectSitemapUrisAsync(startUri, budget, warnings, cancellationToken)
-                    .ConfigureAwait(false)
-                : new List<Uri>();
+            // Sitemap обходится и при частичных результатах: другие станции могут быть
+            // указаны только в sitemap (лимиты и общий бюджет действуют как обычно).
+            var sitemapUrls = await CollectSitemapUrisAsync(startUri, budget, warnings, cancellationToken)
+                .ConfigureAwait(false);
 
             var queue = new Queue<Tuple<Uri, int>>();
             var enqueued = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -440,17 +456,25 @@ namespace RadioTray.Discovery
                     }
                     else
                     {
-                        var robots = await _http.GetAsync(robotsUri, MaxRobotsBytes, cancellationToken)
-                            .ConfigureAwait(false);
-                        budget.RecordRedirects(robots.RedirectCount);
+                        var robots = await _http.GetAsync(robotsUri, MaxRobotsBytes,
+                            cancellationToken, budget.TryBeginRequest).ConfigureAwait(false);
                         foreach (var sitemapUri in _sitemapParser.ParseRobotsSitemaps(robots.GetText(), robots.FinalUri))
                             discovered.Add(sitemapUri);
                     }
                 }
             }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Timeout robots.txt — предупреждение: robots опционален, обход продолжается.
+                AddWarning(warnings, "robots.txt не получен: " + ex.Message);
+            }
             catch (OperationCanceledException)
             {
                 throw;
+            }
+            catch (TimeoutException ex)
+            {
+                AddWarning(warnings, "robots.txt не получен: " + ex.Message);
             }
             catch
             {
@@ -500,11 +524,17 @@ namespace RadioTray.Discovery
                 SitemapDocument parsed;
                 try
                 {
-                    var document = await _http.GetAsync(sitemapUri, _options.MaxPageBytes, cancellationToken)
-                        .ConfigureAwait(false);
-                    budget.RecordRedirects(document.RedirectCount);
+                    var document = await _http.GetAsync(sitemapUri, _options.MaxPageBytes,
+                        cancellationToken, budget.TryBeginRequest).ConfigureAwait(false);
                     budget.TryVisit(document.FinalUri.AbsoluteUri);
                     parsed = _sitemapParser.Parse(document.GetText(), document.FinalUri);
+                }
+                catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Timeout sitemap — предупреждение, обход продолжается.
+                    var warning = "Не удалось получить Sitemap (" + sitemapUri.Host + "): " + ex.Message;
+                    if (!warnings.Contains(warning)) warnings.Add(warning);
+                    continue;
                 }
                 catch (OperationCanceledException)
                 {

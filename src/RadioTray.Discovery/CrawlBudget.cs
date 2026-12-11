@@ -5,9 +5,11 @@ namespace RadioTray.Discovery
 {
     /// <summary>
     /// Единый бюджет одного запуска анализа: посещённые адреса (дедупликация и анти-циклы)
-    /// и фактические сетевые ходы (общий лимит MaxRequests). Каждый вызов IDiscoveryHttpClient.GetAsync
-    /// занимает ровно один слот через <see cref="TryBeginRequest"/>; внутренние переходы редиректов
-    /// дозачитываются через <see cref="RecordRedirects"/> по данным ответа.
+    /// и фактические сетевые ходы (общий лимит MaxRequests). Первый ход вызова
+    /// IDiscoveryHttpClient.GetAsync занимает ровно один слот через <see cref="TryBeginRequest"/>;
+    /// каждый переход редиректа дополнительно запрашивает слот у клиента через делегат
+    /// tryAcquireRequestSlot — слоты расходуются до выполнения сетевых ходов, без списания
+    /// задним числом.
     /// </summary>
     public sealed class CrawlBudget
     {
@@ -57,16 +59,6 @@ namespace RadioTray.Discovery
 
             RequestsUsed++;
             return true;
-        }
-
-        /// <summary>
-        /// Дозачисляет переходы редиректов, выполненные HTTP-клиентом внутри одного вызова GetAsync,
-        /// чтобы бюджет отражал фактическое число сетевых ходов, а не число начальных URL.
-        /// </summary>
-        public void RecordRedirects(int redirectCount)
-        {
-            if (redirectCount > 0)
-                RequestsUsed += redirectCount;
         }
 
         public bool IsExhausted()

@@ -175,11 +175,11 @@ namespace RadioTray.Discovery.Tests
             var result = await new RadioDiscoveryEngine(fake, options)
                 .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
 
-            Assert.AreEqual(2, fake.RequestedUris.Count,
-                "Повторные ссылки и циклические переходы не должны расходовать бюджет. Запрошено: " +
-                string.Join(", ", fake.RequestedUris));
             Assert.AreEqual(1, fake.RequestedUris.Count(uri => uri == station.AbsoluteUri),
                 "Страница с повторными ссылками запрашивается только один раз.");
+            Assert.AreEqual(fake.RequestedUris.Count, fake.RequestedUris.Distinct().Count(),
+                "Повторные ссылки и циклические переходы не создают повторных сетевых ходов. Запрошено: " +
+                string.Join(", ", fake.RequestedUris));
             Assert.AreEqual(2, result.Session.Candidates.Count);
             Assert.IsFalse(result.Warnings.Any(warning =>
                     warning.Contains("лимит количества страниц и плейлистов")),
@@ -212,6 +212,160 @@ namespace RadioTray.Discovery.Tests
                     warning.Contains("лимит количества страниц и плейлистов")),
                 "Блокировка после редиректов должна фиксироваться предупреждением. Предупреждения: " +
                 string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_RequestWithoutRedirectConsumesExactlyOneSlot()
+        {
+            var root = new Uri("https://budget.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><body><iframe src='/a'></iframe></body></html>");
+            fake.Add(new Uri("https://budget.test/a"), "text/html",
+                "<html><body><iframe src='/b'></iframe></body></html>");
+            fake.Add(new Uri("https://budget.test/b"), "text/html",
+                "<html><body><p>third</p></body></html>");
+
+            var options = new DiscoveryOptions { MaxRequests = 2, MaxIframeDepth = 5 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, fake.RequestedUris.Count,
+                "Каждый запрос без редиректа расходует ровно один слот. Запрошено: " +
+                string.Join(", ", fake.RequestedUris));
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == "https://budget.test/b"),
+                "Третий запрос при MaxRequests=2 блокируется.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                warning.Contains("лимит количества страниц и плейлистов")));
+        }
+
+        [TestMethod]
+        public async Task Engine_TwoRedirectHopsConsumeThreeSlots()
+        {
+            var root = new Uri("https://budget.test/");
+            var go = new Uri("https://budget.test/go");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><body><iframe src='/go'></iframe></body></html>");
+            // Запрос /go: первый ход (слот вызывающего) + два redirect-хопа = три слота.
+            fake.Add(go, new Uri("https://budget.test/final"), "text/html",
+                "<html><body><iframe src='/next'></iframe></body></html>", 2);
+            fake.Add(new Uri("https://budget.test/next"), "text/html",
+                "<html><body><p>next</p></body></html>");
+
+            // 1: стартовая; 2+3+4: /go (hop0 + два хопа); дальше — исчерпано.
+            var options = new DiscoveryOptions { MaxRequests = 4, MaxIframeDepth = 5 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == go.AbsoluteUri));
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == "https://budget.test/next"),
+                "Два redirect-хопа расходуют три слота вместе с первым ходом — следующий запрос блокируется.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит количества страниц и плейлистов")),
+                "Исход должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_RedirectHopIsSkippedWhenBudgetExhausted()
+        {
+            var root = new Uri("https://budget.test/");
+            var go = new Uri("https://budget.test/go");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><body><iframe src='/go'></iframe></body></html>");
+            // Первый ход /go занимает последний слот; redirect-хоп выполняться не должен.
+            fake.Add(go, new Uri("https://budget.test/final"), "text/html",
+                "<html><body><iframe src='/next'></iframe></body></html>", 1);
+            fake.Add(new Uri("https://budget.test/next"), "text/html",
+                "<html><body><p>next</p></body></html>");
+
+            var options = new DiscoveryOptions { MaxRequests = 2, MaxIframeDepth = 5 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == "https://budget.test/next"),
+                "Redirect-хоп не выполняется, когда свободных слотов нет.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит количества страниц и плейлистов")),
+                "Пропуск redirect-хопа должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_RedirectResultIsNotUsedWhenHopIsBlocked()
+        {
+            var root = new Uri("https://budget.test/");
+            var go = new Uri("https://budget.test/go");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><body><iframe src='/go'></iframe></body></html>");
+            // Итоговая страница редиректа содержит поток, но хоп заблокирован бюджетом:
+            // результат не должен использоваться как полноценный документ.
+            fake.Add(go, new Uri("https://budget.test/final"), "text/html",
+                "<html><body><article data-station-name='Redirected'>" +
+                "<audio src='https://cdn.test/redirected.mp3'></audio></article></body></html>", 1);
+
+            var options = new DiscoveryOptions { MaxRequests = 2, MaxIframeDepth = 5 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(0, result.Session.Candidates.Count,
+                "Документ незавершённого редиректа не используется: кандидаты не появляются.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                warning.Contains("лимит количества страниц и плейлистов")));
+        }
+
+        [TestMethod]
+        public async Task Engine_RedirectToAnotherOriginStillBlocked()
+        {
+            var root = new Uri("https://budget.test/");
+            var api = new Uri("https://budget.test/api/data.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            // Редирект API на чужой origin (redirect-хоп оплачен в бюджете, но результат
+            // по-прежнему блокируется проверкой итогового адреса).
+            fake.Add(api, new Uri("https://evil.test/steal"), "application/json",
+                "{\"stream\":\"https://evil.test/live.mp3\"}", 1);
+
+            var options = new DiscoveryOptions { MaxRequests = 10 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(0, result.Session.Candidates.Count,
+                "Redirect на другой origin по-прежнему блокируется.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("редирект на другой origin")),
+                "Блокировка чужого origin фиксируется предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == api.AbsoluteUri));
+        }
+
+        [TestMethod]
+        public async Task Engine_RedirectHopsShareBudgetWithOtherDiscoveryStages()
+        {
+            var root = new Uri("https://budget.test/");
+            var go = new Uri("https://budget.test/go");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><body><iframe src='/go'></iframe></body></html>");
+            // 1: стартовая; 2: /go hop0; 3: redirect-хоп. Больше слотов нет.
+            fake.Add(go, new Uri("https://budget.test/final"), "text/html",
+                "<html><body><p>redirected</p></body></html>", 1);
+
+            var options = new DiscoveryOptions { MaxRequests = 3, MaxIframeDepth = 5 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/robots.txt", StringComparison.Ordinal)),
+                "robots.txt не может получить слот: redirect-хопы делят общий бюджет со всеми этапами.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/sitemap.xml", StringComparison.Ordinal)),
+                "sitemap.xml тоже блокируется общим бюджетом.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                warning.Contains("лимит количества страниц и плейлистов")));
         }
     }
 }

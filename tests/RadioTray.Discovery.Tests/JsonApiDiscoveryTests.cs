@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -450,6 +451,228 @@ namespace RadioTray.Discovery.Tests
             Assert.AreEqual(1, result.Session.Candidates.Count);
             Assert.IsTrue(result.Warnings.Any(warning => warning.Contains("с методом POST")),
                 "Пропуск POST должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        // R9: объекты станций и объекты потоков различаются.
+
+        [TestMethod]
+        public async Task JsonApi_StreamObjectsWithOwnIdsAndNamesStayInOneStation()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[{\"id\":1,\"name\":\"Radio One\",\"streams\":[" +
+                "{\"id\":101,\"name\":\"128 kbps\",\"url\":\"http://one.example/live.mp3\"}," +
+                "{\"id\":102,\"name\":\"160 kbps\",\"url\":\"https://one.example/high.mp3\"}]}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Вложенные потоки со своими id/name не должны раскалывать станцию. " +
+                "Найдено: " + string.Join(", ", result.Session.Candidates.Select(item => item.Name)));
+            var station = result.Session.Candidates[0];
+            Assert.AreEqual("Radio One", station.Name, "Станция сохраняет своё название.");
+            Assert.AreEqual(2, station.Streams.Count, "Оба потока принадлежат станции.");
+            Assert.IsTrue(station.Streams.Any(stream =>
+                    stream.Url == "http://one.example/live.mp3" && stream.Label == "128 kbps"),
+                "name вложенного потока становится меткой качества. Потоки: " +
+                string.Join(", ", station.Streams.Select(stream => stream.Url + " [" + stream.Label + "]")));
+            Assert.IsTrue(station.Streams.Any(stream =>
+                    stream.Url == "https://one.example/high.mp3" && stream.Label == "160 kbps"));
+        }
+
+        [TestMethod]
+        public async Task JsonApi_DifferentStationIdsWithNestedStreamsRemainSeparate()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[" +
+                "{\"id\":1,\"name\":\"Radio One\",\"streams\":[{\"id\":10,\"name\":\"128 kbps\",\"url\":\"http://a.example/1.mp3\"}]}," +
+                "{\"id\":2,\"name\":\"Radio Two\",\"streams\":[{\"id\":20,\"name\":\"128 kbps\",\"url\":\"http://b.example/2.mp3\"}]}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Разные id станций остаются раздельными даже с вложенными потоками. " +
+                "Найдено: " + string.Join(", ", result.Session.Candidates.Select(item => item.Name)));
+            Assert.IsTrue(result.Session.Candidates.Any(item =>
+                item.Name == "Radio One" && item.Streams.Count == 1));
+            Assert.IsTrue(result.Session.Candidates.Any(item =>
+                item.Name == "Radio Two" && item.Streams.Count == 1));
+        }
+
+        [TestMethod]
+        public async Task JsonApi_SameNameStationsWithNestedStreamsNotMerged()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[" +
+                "{\"name\":\"Same\",\"streams\":[{\"url\":\"http://a.example/1.mp3\"}]}," +
+                "{\"name\":\"Same\",\"streams\":[{\"url\":\"http://b.example/2.mp3\"}]}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Две станции с одинаковым названием и вложенными потоками не сливаются.");
+        }
+
+        [TestMethod]
+        public async Task JsonApi_MultipleStreamsWithoutIdsGroupUnderStation()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"name\":\"Radio S\",\"streams\":[" +
+                "{\"url\":\"http://s.example/1.mp3\"},{\"url\":\"http://s.example/2.mp3\"}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Станция с потоками без id остаётся одной группой.");
+            Assert.AreEqual(2, result.Session.Candidates[0].Streams.Count);
+        }
+
+        // R10: spread и неизвестные параметры fetch.
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithEmptyOptionsAllowed()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/a', {});", new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count, "fetch с пустым объектом options — безопасный GET.");
+        }
+
+        [TestMethod]
+        public void FindEndpoints_FetchPostPutPatchDeleteAreBlocked()
+        {
+            var warnings = new List<string>();
+            var script =
+                "fetch('/api/post', { method: 'POST' });\n" +
+                "fetch('/api/put', { method: 'PUT' });\n" +
+                "fetch('/api/patch', { method: 'PATCH' });\n" +
+                "fetch('/api/delete', { method: 'DELETE' });";
+            var endpoints = JsonApiResolver.FindEndpoints(
+                script, new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count, "POST/PUT/PATCH/DELETE блокируются.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом POST")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом PUT")));
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом PATCH")));
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом DELETE")));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_SpreadWithoutMethodIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/a', { ...requestOptions });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Spread без явного метода может содержать небезопасные параметры.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("spread")),
+                "Пропуск из-за spread фиксируется предупреждением. Предупреждения: " +
+                string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_SpreadAfterGetIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/a', { method: 'GET', ...requestOptions });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Spread после method:'GET' может переопределить метод — не разрешается.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("spread")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_SpreadBeforeGetIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/a', { ...requestOptions, method: 'GET' });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Spread до method:'GET' может добавить небезопасные параметры — не разрешается.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("spread")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_SafeGetNotBlockedByUnsafeSpreadEndpoint()
+        {
+            var warnings = new List<string>();
+            var script =
+                "fetch('/api/safe');\n" +
+                "fetch('/api/other', { ...opts });";
+            var endpoints = JsonApiResolver.FindEndpoints(
+                script, new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count,
+                "Безопасный GET не блокируется из-за другого небезопасного вызова.");
+            Assert.IsTrue(endpoints.Any(endpoint =>
+                    endpoint == new Uri("https://json.test/api/safe")),
+                "Найденный безопасный эндпоинт: " + string.Join(", ", endpoints));
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("spread")),
+                "Небезопасный вызов с spread фиксируется предупреждением. Предупреждения: " +
+                string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_SpreadFetchIsSkippedButSafeFetchWorks()
+        {
+            var root = new Uri("https://json.test/");
+            var safe = new Uri("https://json.test/api/safe.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/safe.json');</script>" +
+                "<script>fetch('/api/bad.json', { ...opts });</script></body></html>");
+            fake.Add(safe, "application/json",
+                "{\"stream\":\"https://cdn.test/live.mp3\"}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == safe.AbsoluteUri),
+                "Безопасный fetch выполняется.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/api/bad.json", StringComparison.Ordinal)),
+                "Fetch со spread не выполняется через наш GET-клиент.");
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.IsTrue(result.Warnings.Any(warning => warning.Contains("spread")),
+                "Пропуск spread-вызова фиксируется предупреждением. Предупреждения: " +
                 string.Join(" | ", result.Warnings));
         }
     }

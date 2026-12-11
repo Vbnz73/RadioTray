@@ -44,7 +44,25 @@ namespace RadioTray.Discovery
             _client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/json,application/vnd.apple.mpegurl,application/x-mpegURL,audio/x-mpegurl,audio/*,text/plain;q=0.8,*/*;q=0.2");
         }
 
-        public async Task<DiscoveryHttpDocument> GetAsync(Uri uri, int maxBytes, CancellationToken cancellationToken)
+        /// <summary>
+        /// Различает пользовательскую отмену и внутренний HTTP timeout:
+        /// если пользовательский токен отменён — исходная OperationCanceledException (отмена
+        /// пользователя пробрасывается как отмена сеанса), иначе — TimeoutException (ошибка
+        /// отдельного запроса, а не отмена всей сессии).
+        /// </summary>
+        public static Exception TranslateCancellation(
+            OperationCanceledException exception, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return exception;
+            return new TimeoutException("HTTP-запрос превысил лимит времени ожидания.");
+        }
+
+        public async Task<DiscoveryHttpDocument> GetAsync(
+            Uri uri,
+            int maxBytes,
+            CancellationToken cancellationToken,
+            Func<bool>? tryAcquireRequestSlot = null)
         {
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
 
@@ -53,9 +71,17 @@ namespace RadioTray.Discovery
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(_timeoutSeconds));
 
-                for (var redirect = 0; ; redirect++)
+                try
                 {
-                    await ValidatePublicHttpUriAsync(current, timeout.Token).ConfigureAwait(false);
+                    for (var redirect = 0; ; redirect++)
+                    {
+                        // Первый ход оплачен вызывающим кодом; каждый переход редиректа — отдельный
+                        // сетевой ход: слот запрашивается заранее, без списания задним числом.
+                        if (redirect > 0 && tryAcquireRequestSlot != null && !tryAcquireRequestSlot())
+                            throw new InvalidOperationException(
+                                "Достигнут лимит количества страниц и плейлистов для одного анализа.");
+
+                        await ValidatePublicHttpUriAsync(current, timeout.Token).ConfigureAwait(false);
 
                     using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                     using (var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
@@ -103,6 +129,13 @@ namespace RadioTray.Discovery
                             };
                         }
                     }
+                }
+                }
+                catch (OperationCanceledException ex)
+                {
+                    // Пользовательская отмена остаётся отменой; внутренний timeout (CancelAfter)
+                    // превращается в ошибку отдельного запроса, а не в отмену сеанса.
+                    throw TranslateCancellation(ex, cancellationToken);
                 }
             }
         }

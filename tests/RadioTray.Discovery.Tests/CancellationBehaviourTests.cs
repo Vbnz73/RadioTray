@@ -145,5 +145,110 @@ namespace RadioTray.Discovery.Tests
                     "Запрос к API был начат до отмены.");
             }
         }
+
+        [TestMethod]
+        public async Task Engine_HttpTimeoutIsReportedAsRequestErrorNotCancellation()
+        {
+            var root = new Uri("https://cancel.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<a href='/radio/one'>One</a>" +
+                "<a href='/radio/two'>Two</a>" +
+                "<a href='/radio/three'>Three</a>" +
+                "</body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/one"), "text/html",
+                "<html><body><article data-station-name='One'>" +
+                "<audio src='https://cdn.test/one.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/two"), "text/html",
+                "<html><body><article data-station-name='Two'>" +
+                "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/three"), "text/html",
+                "<html><body><article data-station-name='Three'>" +
+                "<audio src='https://cdn.test/three.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/robots.txt"), "text/plain", "User-agent: *\n");
+
+            // Внутренний HTTP timeout отдельного запроса (не отмена пользователя).
+            fake.FailureFactory = uri => uri.AbsoluteUri.EndsWith("/radio/two", StringComparison.Ordinal)
+                ? new TimeoutException("HTTP-запрос превысил лимит времени ожидания.")
+                : null;
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreNotEqual(DiscoverySessionStatus.Cancelled, result.Session.Status,
+                "HTTP timeout не должен давать статус Cancelled.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит времени ожидания")),
+                "Timeout должен стать предупреждением запроса. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri.EndsWith("/radio/three", StringComparison.Ordinal)),
+                "Timeout одной страницы не мешает продолжению допустимого обхода других страниц.");
+            Assert.IsTrue(result.Session.Candidates.Any(item => item.Name == "One"));
+            Assert.IsTrue(result.Session.Candidates.Any(item => item.Name == "Three"));
+        }
+
+        [TestMethod]
+        public async Task Engine_UntranslatedInternalCancellationIsNotTreatedAsUserCancellation()
+        {
+            var root = new Uri("https://cancel.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<a href='/radio/one'>One</a>" +
+                "<a href='/radio/two'>Two</a>" +
+                "<a href='/radio/three'>Three</a>" +
+                "</body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/one"), "text/html",
+                "<html><body><article data-station-name='One'>" +
+                "<audio src='https://cdn.test/one.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/two"), "text/html",
+                "<html><body><article data-station-name='Two'>" +
+                "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/radio/three"), "text/html",
+                "<html><body><article data-station-name='Three'>" +
+                "<audio src='https://cdn.test/three.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://cancel.test/robots.txt"), "text/plain", "User-agent: *\n");
+
+            // Внутренняя отмена при НЕотменённом пользовательском токене (имитация timeout,
+            // не транслированного клиентом): не должна маскироваться под отмену пользователя.
+            fake.FailureFactory = uri => uri.AbsoluteUri.EndsWith("/radio/two", StringComparison.Ordinal)
+                ? new OperationCanceledException()
+                : null;
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreNotEqual(DiscoverySessionStatus.Cancelled, result.Session.Status,
+                "OCE при неотменённом пользовательском токене — не пользовательская отмена.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri.EndsWith("/radio/three", StringComparison.Ordinal)),
+                "Обход продолжается после внутренней отмены отдельного запроса.");
+            Assert.IsTrue(result.Session.Candidates.Any(item => item.Name == "One"));
+            Assert.IsTrue(result.Session.Candidates.Any(item => item.Name == "Three"));
+        }
+
+        [TestMethod]
+        public void SafeClientTranslateCancellationDistinguishesUserCancelAndTimeout()
+        {
+            var exception = new OperationCanceledException();
+
+            // Пользовательская отмена (в т.ч. одновременно с истёкшим timeout) остаётся отменой.
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                var translated = SafeHttpDiscoveryClient.TranslateCancellation(exception, cancelled.Token);
+                Assert.AreSame(exception, translated,
+                    "Пользовательская отмена должна распознаваться как отмена, а не как timeout.");
+            }
+
+            // Внутренний timeout при живом пользовательском токене — ошибка запроса.
+            using (var active = new CancellationTokenSource())
+            {
+                var translated = SafeHttpDiscoveryClient.TranslateCancellation(exception, active.Token);
+                Assert.IsTrue(translated is TimeoutException,
+                    "Внутренний timeout должен стать TimeoutException, а не отменой сеанса. Фактически: " +
+                    translated.GetType().Name);
+            }
+        }
     }
 }

@@ -9,6 +9,8 @@ namespace RadioTray.Discovery.Tests
     /// <summary>
     /// In-memory HTTP-клиент для синтетических фикстур Discovery:
     /// CI не зависит от доступности сторонних радиосайтов.
+    /// Поддерживает имитацию переходов редиректов (каждый hop запрашивает слот бюджета),
+    /// отмену во время запроса (OnRequest) и ошибок запроса, включая timeout (FailureFactory).
     /// </summary>
     public sealed class FakeDiscoveryHttpClient : IDiscoveryHttpClient
     {
@@ -24,30 +26,63 @@ namespace RadioTray.Discovery.Tests
         /// </summary>
         public Action<Uri>? OnRequest { get; set; }
 
+        /// <summary>
+        /// Возвращает ошибку запроса для конкретного адреса (например TimeoutException) —
+        /// моделирует внутренний HTTP timeout отдельного запроса.
+        /// </summary>
+        public Func<Uri, Exception?>? FailureFactory { get; set; }
+
         public void Add(Uri uri, string contentType, string content)
         {
             Add(uri, uri, contentType, content);
         }
 
-        /// <summary>Фикстура с отдельным итоговым адресом — моделирует один переход редиректа.</summary>
+        /// <summary>Фикстура с отдельным итоговым адресом — моделирует переходы редиректа.</summary>
         public void Add(Uri uri, Uri finalUri, string contentType, string content)
+        {
+            Add(uri, finalUri, contentType, content, uri.Equals(finalUri) ? 0 : 1);
+        }
+
+        /// <summary>Фикстура с указанным числом redirect-хопов (каждый hop тратит слот бюджета).</summary>
+        public void Add(Uri uri, Uri finalUri, string contentType, string content, int redirectHops)
         {
             var document = new DiscoveryHttpDocument(
                 finalUri, contentType, Encoding.UTF8.GetBytes(content))
             {
-                RedirectCount = uri.Equals(finalUri) ? 0 : 1
+                RedirectCount = Math.Max(0, redirectHops)
             };
             _documents[uri.AbsoluteUri] = document;
         }
 
-        public Task<DiscoveryHttpDocument> GetAsync(Uri uri, int maxBytes, CancellationToken cancellationToken)
+        public Task<DiscoveryHttpDocument> GetAsync(
+            Uri uri,
+            int maxBytes,
+            CancellationToken cancellationToken,
+            Func<bool>? tryAcquireRequestSlot = null)
         {
             RequestedUris.Add(uri.AbsoluteUri);
             OnRequest?.Invoke(uri);
+
+            if (FailureFactory != null)
+            {
+                var failure = FailureFactory(uri);
+                if (failure != null)
+                    throw failure;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!_documents.TryGetValue(uri.AbsoluteUri, out var document))
                 throw new InvalidOperationException("Fixture not found: " + uri);
+
+            // Имитация редиректов клиента: первый ход оплачен вызывающим кодом,
+            // каждый последующий hop должен получить слот бюджета до «выполнения».
+            for (var hop = 1; hop <= document.RedirectCount; hop++)
+            {
+                if (tryAcquireRequestSlot != null && !tryAcquireRequestSlot())
+                    throw new InvalidOperationException(
+                        "Достигнут лимит количества страниц и плейлистов для одного анализа.");
+            }
 
             return Task.FromResult(document);
         }
