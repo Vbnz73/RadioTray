@@ -421,3 +421,118 @@ SSRF-защита (`SafeHttpDiscoveryClient.ValidatePublicHttpUriAsync` — не
 **[сборка] и [тесты] НЕ выполнялись** — `dotnet`/`mono`/`msbuild` отсутствуют (§7).
 Статический подсчёт: Discovery.Tests **106** `[TestMethod]` (+30 в этой доработке).
 Это не прогон и не выдаётся за него.
+
+## 13. Доработка RT-DISCOVERY-001-R6–R10 (по результатам второго независимого ревью)
+
+Изменённые файлы: `IDiscoveryHttpClient.cs`, `SafeHttpDiscoveryClient.cs`, `CrawlBudget.cs`,
+`RadioDiscoveryEngine.cs`, `JsonApiResolver.cs`, `OneFmStreamResolver.cs`,
+`FakeDiscoveryHttpClient.cs`; тесты: `CancellationBehaviourTests.cs`, `HttpBudgetTests.cs`,
+`CatalogCrawlTests.cs`, `JsonApiDiscoveryTests.cs`.
+
+### R6. Пользовательская отмена vs HTTP timeout
+
+- `SafeHttpDiscoveryClient.TranslateCancellation(OperationCanceledException, CancellationToken)`:
+  исключение, возникшее при **неотменённом** пользовательском токене, транслируется в
+  `TimeoutException("HTTP-запрос превысил лимит времени ожидания.")`; при отменённом токене
+  возвращается исходное исключение (настоящая отмена не маскируется).
+- `RadioDiscoveryEngine.DiscoverAsync`: отмена пользовательским токеном → статус `Cancelled`;
+  внутренняя отмена при живом токене → `Failed` («внутренний тайм-аут»), **не** `Cancelled`.
+- Локализация: `DiscoverUriAsync`, `DiscoverCatalogAsync` (robots/sitemap), `DiscoverScriptsAsync`,
+  `JsonApiResolver`, `OneFmStreamResolver` — `catch (OCE) when (!user)` → предупреждение этого
+  запроса и продолжение; `catch (OCE)` → проброс наверх для статуса `Cancelled`.
+
+Тесты (+3, итого для R6 — 4):
+`Engine_HttpTimeoutIsReportedAsRequestErrorNotCancellation`,
+`Engine_UntranslatedInternalCancellationIsNotTreatedAsUserCancellation`,
+`SafeClientTranslateCancellationDistinguishesUserCancelAndTimeout`
+(плюс существующая отмена → `Cancelled`).
+
+### R7. Каждый HTTP redirect в общем бюджете
+
+- Сигнатура `IDiscoveryHttpClient.GetAsync(Uri, int, CancellationToken, Func<bool>? tryAcquireRequestSlot)`.
+- `SafeHttpDiscoveryClient` запрашивает слот у делегата **до отправки каждого redirect-hop**
+  (задним числом ничего не списывается); отказ слота → `InvalidOperationException`
+  («Достигнут лимит количества страниц и плейлистов для одного анализа.») — запрос прерывается,
+  его результат не используется.
+- `CrawlBudget.RecordRedirects` удалён — дозачёта задним числом больше нет.
+- Первый сетевой ход оплачивается вызывающим (`budget.TryBeginRequest`), hop-ходы — клиентом
+  через тот же `CrawlBudget`: один общий бюджет на все этапы (страницы, iframe, robots, sitemap,
+  API, 1.FM). SSRF-проверка каждого адреса и same-origin сохранены.
+
+Тесты (+6): `Engine_RequestWithoutRedirectConsumesExactlyOneSlot`,
+`Engine_TwoRedirectHopsConsumeThreeSlots`, `Engine_RedirectHopIsSkippedWhenBudgetExhausted`,
+`Engine_RedirectResultIsNotUsedWhenHopIsBlocked`, `Engine_RedirectToAnotherOriginStillBlocked`,
+`Engine_RedirectHopsShareBudgetWithOtherDiscoveryStages`.
+
+### R8. Sitemap при частичных результатах
+
+- Параметр `includeSitemap` убран: при наличии потоков на стартовой sitemap всё равно обходится
+  (robots.txt → Sitemap-директория → fallback `sitemap.xml`), при отсутствии — как раньше.
+- Лимиты `MaxSitemaps`, `MaxSitemapUrls`, `MaxCatalogPages`, `MaxCatalogDepth`, same-origin,
+  дедуп и анти-циклы сохранены; повторные URL не запрашиваются повторно.
+
+Тесты (+4): `Engine_SitemapFindsStationsWhenStartPageHasStream`,
+`Engine_SitemapUnavailableKeepsPartialResultWithoutError`,
+`Engine_SitemapUrlLimitStillAppliesWithPartialResults`,
+`Engine_SitemapStationUrlIsNotRequestedTwice`;
+адаптированы 3 существующих теста (фикстуры robots/sitemap для статуса `Completed`,
+дедуп-ассерты вместо жёсткого счётчика запросов).
+
+### R9. Объекты станций vs объекты потоков в JSON
+
+- `JsonApiResolver.Walk` различает три роли: **станция** (id/name вне потокового контекста —
+  образует группу; глобально по id, отдельно по имени), **поток** (прямой URL внутри
+  `StreamCollectionKeys`-свойства: streams/stream_list/urls/formats/variants/sources/… —
+  попадает в группу-владелец, его id/name становятся меткой качества) и **контейнер**
+  (строки — в наследованную группу).
+- Пример ревью: `{"stations":[{"id":1,"name":"Radio One","streams":[{"id":101,"name":"128 kbps",…}]}]}`
+  → 1 кандидат с 2 потоками; разные id — раздельно; одинаковые имена не сливаются.
+
+Тесты (+4): `JsonApi_StreamObjectsWithOwnIdsAndNamesStayInOneStation`,
+`JsonApi_DifferentStationIdsWithNestedStreamsRemainSeparate`,
+`JsonApi_SameNameStationsWithNestedStreamsNotMerged`,
+`JsonApi_MultipleStreamsWithoutIdsGroupUnderStation`
+(плюс существующие R4-тесты группировки/дедупа).
+
+### R10. Spread и неизвестные параметры fetch
+
+- В объекте options `fetch()` оператор spread (`...`) обнаруживается вне строк: вызов
+  **пропускается** с предупреждением («…с оператором spread…») независимо от позиции
+  относительно `method` — spread может добавить или переопределить метод.
+- Разрешаются: `fetch()` без второго аргумента, `{}`, `method:'GET'` без spread;
+  блокируются POST/PUT/PATCH/DELETE и вычисляемый метод (как в R5);
+  `getJSON`/`axios.get` не изменялись; JavaScript не исполняется.
+
+Тесты (+7): `FindEndpoints_FetchWithEmptyOptionsAllowed`,
+`FindEndpoints_FetchPostPutPatchDeleteAreBlocked`, `FindEndpoints_SpreadWithoutMethodIsBlocked`,
+`FindEndpoints_SpreadAfterGetIsBlocked`, `FindEndpoints_SpreadBeforeGetIsBlocked`,
+`FindEndpoints_SafeGetNotBlockedByUnsafeSpreadEndpoint`,
+`Engine_SpreadFetchIsSkippedButSafeFetchWorks`
+(плюс существующие `FindEndpoints_FetchWithoutOptionsIsAllowed`,
+`FindEndpoints_FetchWithDynamicMethodIsSkipped` — итого 9 по перечню ревью).
+
+### Регрессионная проверка (§7 задания, повтор R1–R10)
+
+**[синтаксис]** tree-sitter — 26/26 файлов (`src/RadioTray.Discovery` + тесты) чисты.
+**[сборка]** и **[автотесты] НЕ выполнялись** — `dotnet`/`mono`/`msbuild` отсутствуют (§7);
+статический подсчёт: Discovery.Tests **130** `[TestMethod]` (+24 в этой доработке) — это не прогон.
+**[ручной]** live-тесты The-Radio/1.FM — не выполнялись (нет сборки и нет доступа к сети).
+
+Статически проанализировано (влияние правок на уже покрытые сценарии):
+- R1–R5-фиксации не ослаблены: `Engine_CancellationDuringHttpRequestIsNotReportedAsError`,
+  `Engine_StopsAfterMaximumRequestCount` (лимит — предупреждение, не исключение),
+  `Engine_SkipsApiRedirectToAnotherOriginWithWarning`, `Engine_UsesOneFmPublicApi…`,
+  `JsonApiResolver_FindsOnlyLiteralGetEndpoints`, `Engine_CatalogCrawlHandlesCyclesAndDuplicates`
+  (статус `Completed` — robots/sitemap-фикстуры сохранены).
+- Ограничения: `MaxRequests=60`, `MaxCatalogPages=30`, `MaxApiRequests=8`, `MaxRedirects=5`,
+  `MaxSitemaps`/`MaxSitemapUrls`, `MaxCatalogDepth`, `MaxIframeDepth`, `MaxPlaylistDepth` — не менялись.
+- Безопасность: SSRF-проверка `IsPublicAddress` не изменялась (diff подтверждён), same-origin
+  redirect, лимиты размеров ответов, отсутствие исполнения JavaScript — сохранены.
+- Дедуп: повторные URL каталога/sitemap, циклы iframe, повторные API-запросы — покрыты
+  существующими и адаптированными тестами; hop-слоты не задваивают первый ход.
+- HTML-ссылки/каталог, robots/sitemap index, protocol-relative URL, data-track160, inline JSON,
+  HLS/M3U8, iframe, вложенные плейлисты, 1.FM, Triton — код этих веток не менялся; тесты на них
+  не удалялись.
+
+**[непроверенное]** фактическая компиляция и прогон всех 130 тестов; поведение на реальных
+сайтах. Данный раздел — результат анализа кода и статических проверок, а не прогона тестов.
