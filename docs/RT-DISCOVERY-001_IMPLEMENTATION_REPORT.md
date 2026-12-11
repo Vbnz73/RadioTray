@@ -54,7 +54,17 @@ protocol-relative URL не распознавались, GET-эндпоинты 
 новые: `FakeDiscoveryHttpClient.cs`, `SitemapParserTests.cs` (5), `CatalogCrawlTests.cs` (10),
 `HtmlParserExtensionsTests.cs` (8), `JsonApiDiscoveryTests.cs` (6).
 
-Итог diff коммита реализации: **16 файлов, +1814 / −157**. Другие проекты и ветки не затрагивались.
+**Доработка R1–R5 (коммит `11a5f52`), 11 файлов, +1260/−90:**
+изменены `CrawlBudget.cs` (единый бюджет), `DiscoveryHttpDocument.cs` (`RedirectCount`),
+`SafeHttpDiscoveryClient.cs` (подсчёт переходов редиректов), `RadioDiscoveryEngine.cs`
+(R1-проброс отмены, R2-слоты, R3-каталог), `JsonApiResolver.cs` (R2-слот, R4-группировка,
+R5-методы), `OneFmStreamResolver.cs` (перевод на общий бюджет), `FakeDiscoveryHttpClient.cs`
+(hook отмены, `RedirectCount`), `CatalogCrawlTests.cs` (+4 R3), `JsonApiDiscoveryTests.cs` (+15 R4/R5);
+новые `CancellationBehaviourTests.cs` (4), `HttpBudgetTests.cs` (7).
+
+Итог diff коммита реализации: **16 файлов, +1814 / −157**; доработки R1–R5: **11 файлов,
++1260 / −90** (коммит `11a5f52`). Полный diff от базы PR #6 — в §12. Другие проекты и ветки
+не затрагивались.
 
 ## 3. Новый алгоритм обхода
 
@@ -122,11 +132,12 @@ protocol-relative URL не распознавались, GET-эндпоинты 
 
 ## 6. Тесты и их результаты
 
-**[синтаксис]** tree-sitter (c_sharp): 24 из 24 файлов `src/RadioTray.Discovery` и
-`tests/RadioTray.Discovery.Tests` — без синтаксических ошибок.
+**[синтаксис]** tree-sitter (c_sharp): 26 из 26 файлов `src/RadioTray.Discovery` и
+`tests/RadioTray.Discovery.Tests` — без синтаксических ошибок (повторно после доработки R1–R5).
 **[тесты] НЕ ВЫПОЛНЕНЫ** — причина в §7. Числа ниже — статический подсчёт, а не прогон.
 
-Discovery.Tests: **47 → 76** `[TestMethod]` (+29 новых, 5 файлов не менялись).
+Discovery.Tests: **47 → 106** `[TestMethod]` (+29 по исходному заданию, +30 по доработке
+R1–R5, см. §12; первоначальные тесты не удалялись и не ослаблялись).
 
 Новые тесты по группам задания (§8):
 
@@ -169,7 +180,10 @@ CI не зависит от сторонних радиосайтов.
 Успешной сборки или прогона тестов **не заявляется**.
 
 Что проверено вместо этого:
-- **[синтаксис]** tree-sitter — 24/24 файла чисты (см. §6);
+- **[синтаксис]** tree-sitter — 26/26 файлов чисты (см. §6; повторно после доработки R1–R5);
+- **[сборка] повторная проверка доступности SDK при доработке R1–R5 (п. 8.5 задания):**
+  `which dotnet mono msbuild` — не найдены, `~/.dotnet` и `~/.nuget` отсутствуют —
+  `dotnet restore`, Release-сборка и `dotnet test` не выполнялись и не заявляются;
 - **[анализ кода]** сверка TargetFramework: изменения только в `netstandard2.0`-проекте Discovery
   и `net10.0`-проекте тестов; используются только BCL и уже подключённые пакеты
   (`AngleSharp 1.11.1`, `System.Text.Json 8.0.5`) — **новых зависимостей не добавлено**;
@@ -227,8 +241,183 @@ RT-DIAG), результат зависит от того, найдёт ли с�
 
 ## 11. Сводка идентификаторов
 
-- SHA базового коммита: `156482e6cc7ae88fe3edb17ba62bedf5e591e356`
+- SHA базового коммита (база PR #6): `156482e6cc7ae88fe3edb17ba62bedf5e591e356`
 - SHA коммита реализации (код и тесты): `e54703c7050b3decc82fc0bb603ce995687dc7a8`
-- SHA коммита настоящего отчёта: см. следующий коммит ветки (указан в итоговом отчёте публикации)
+- SHA коммита первоначального отчёта: `b687e2ca3178afb2bf49e4c864b6c4e77d4f64d2`
+- SHA коммита доработки R1–R5 (код и тесты): `11a5f52cb44dba36dbb77df4ffe8ac73926036c0`
+- SHA коммита настоящего (обновлённого) отчёта: см. следующий коммит ветки
+  (указан в итоговом отчёте публикации)
 - Ветка: `rt-discovery-001-catalog-discovery`
-- Draft PR: см. итоговый отчёт публикации
+- Draft PR: https://github.com/Vbnz73/RadioTray/pull/6 (остаётся Draft; merge не выполнялся)
+
+## 12. Доработка RT-DISCOVERY-001-R1–R5 (по результатам независимого ревью)
+
+Общая архитектура одобрена, исправлены пять замечаний. Первоначальные изменения и тесты
+сохранены; PR #4 и PR #5 не затрагивались; `main` и `work/prototype-libvlc` не изменялись.
+
+### R1. Корректная отмена операций
+
+**Что было:** в `DiscoverUriAsync()` общий `catch (Exception)` вокруг `_http.GetAsync`
+перехватывал `OperationCanceledException`: отмена во время выполняющегося запроса
+превращалась в предупреждение `«host: …»` и сеанс завершался как Failed/CompletedWithWarnings.
+
+**Как исправлено:** перед общим `catch` добавлен `catch (OperationCanceledException) { throw; }` —
+отмена пробрасывается наверх и обрабатывается уже существующим `catch (OperationCanceledException)`
+в `DiscoverAsync` (статус `Cancelled`, предупреждение «Анализ отменён.»). Остальные catch-all
+внутри движка (robots, sitemap, scripts, API-резолверы) уже содержали такой проброс — проверено.
+Отмена проходит через каталог, sitemap, API, iframe, scripts и плейлисты: все точки останова
+(`ThrowIfCancellationRequested`) и единый catch сохранены; ресурсы (`IDisposable`-клиент)
+освобождаются штатно через using/Dispose на уровне вызывающего кода.
+
+**Тесты** (`CancellationBehaviourTests`, 4):
+1. `Engine_CancelledTokenBeforeStartReturnsCancelledStatus` — токен отменён до начала: `Cancelled`,
+   сетевых запросов нет.
+2. `Engine_CancellationDuringHttpRequestIsNotReportedAsError` — отмена во время выполняющегося
+   HTTP-запроса (hook `OnRequest` fake-клиента): `Cancelled`, только «Анализ отменён.»,
+   нет «Не удалось завершить анализ» и нет предупреждения `«host: …»`.
+3. `Engine_CancellationDuringCatalogCrawlStopsFurtherRequests` — отмена на второй странице каталога:
+   `Cancelled`, третья страница не запрашивается.
+4. `Engine_CancellationDuringApiRequestPropagatesAsCancelled` — отмена во время запроса к
+   обнаруженному API: `Cancelled`, нет предупреждения о сбое API.
+
+**Результат: [синтаксис] OK; [тесты] не выполнялись** (см. §7).
+
+### R2. Единый общий бюджет HTTP-запросов
+
+**Что было:** учёт `MaxRequests` — через `Visited.Count` с проверкой `> MaxRequests`
+(off-by-one: счётчик включал URL до запроса), в `DiscoverScriptsAsync` — прямые `Visited.Add`,
+`robots.txt` и API-резолверы вообще не проверяли общий бюджет, а редиректы внутри клиента
+не учитывались.
+
+**Как исправлено:** в `CrawlBudget` разделены два понятия: `Visited` — только дедупликация
+(повторный URL не выполняет запрос и не расходует слот), `RequestsUsed` + `TryBeginRequest()` —
+занятие ровно одного слота непосредственно перед каждым вызовом `GetAsync`
+(`RequestsUsed >= MaxRequests` → отказ, без off-by-one). Все вызовы `GetAsync` в движке
+(страницы, iframe, плейлисты, scripts, robots, sitemap), `JsonApiResolver` и `OneFmStreamResolver`
+проходят через `TryBeginRequest`; локальные лимиты (`MaxApiRequests`, `MaxSitemaps`,
+`MaxCatalogPages`) остались и согласованы с общим (общий проверяется дополнительно, обход
+невозможен). **Редиректы:** `SafeHttpDiscoveryClient` следует редиректам вручную
+(`AllowAutoRedirect = false` + цикл), поэтому каждый переход — отдельный сетевой ход;
+клиент сообщает их число через новое свойство `DiscoveryHttpDocument.RedirectCount`,
+и движок дозачитывает их в бюджет через `RecordRedirects` — бюджет отражает фактические
+ходы, а не число начальных URL. Исчерпание бюджета во всех механизмах сопровождается
+единым понятным предупреждением «Достигнут лимит количества страниц и плейлистов
+для одного анализа.». SSRF-защита не изменялась.
+
+**Тесты** (`HttpBudgetTests`, 7):
+1. `Engine_AllowsExactlyMaxRequests` — ровно `MaxRequests` запросов разрешены.
+2. `Engine_BlocksWithWarningOnNextRequestAfterBudgetIsExhausted` — следующий запрос блокируется + warning.
+3. `Engine_RobotsTxtCountsAgainstGlobalBudget` — robots.txt учитывается в бюджете
+   (fallback `sitemap.xml` после исчерпания не запрашивается).
+4. `Engine_ApiCannotExceedGlobalBudget` — обнаруженный API не может обойти общий лимит.
+5. `Engine_SitemapAndCatalogPagesShareGlobalBudget` — robots + sitemap + страницы каталога
+   делят один бюджет (ровно `MaxRequests` ходов).
+6. `Engine_RepeatedUrlsDoNotConsumeBudgetTwice` — повторные ссылки и циклы не расходуют слоты.
+7. `Engine_RedirectHopsCountAgainstGlobalBudget` — переходы редиректов дозачитываются
+   (следующий запрос блокируется).
+
+**Результат: [синтаксис] OK; [тесты] не выполнялись** (см. §7).
+
+### R3. Обход каталога при частичных результатах
+
+**Что было:** `DiscoverCatalogAsync()` вызывался только при `session.Candidates.Count == 0`;
+ссылки дочерней страницы добавлялись в очередь только если на этой странице не нашлось
+новых кандидатов.
+
+**Как исправлено:** обход по внутренним ссылкам запускается всегда, когда стартовая страница
+загружена как HTML — даже при уже найденных потоках (стартовые потоки сохраняются, слияние
+идёт по URL через `MergeCandidate`, дубликатов не возникает). Полный обход по sitemap
+остался для случая пустого результата (`includeSitemap: Candidates.Count == 0`) — так
+частично успешные сайты не получают лишних запросов и предупреждений о sitemap. Ссылки
+добавляются и со страниц, где поток уже найден: поведение определено — поток сохраняется,
+ссылки продолжают обход, ограничение — лимиты `MaxCatalogDepth`, `MaxCatalogPages` и
+общий `MaxRequests` (бесконтрольный краулинг невозможен).
+
+**Тесты** (`CatalogCrawlTests`, +4):
+1. `Engine_ExpandsCatalogWhenStartPageAlreadyHasStream` — главная с одним потоком и двумя
+   ссылками: все три результата, поток главной сохранён, статус `Completed`.
+2. `Engine_RepeatedCatalogLinksDoNotCreateDuplicateRequests` — повторные ссылки не создают
+   повторных запросов и дубликатов.
+3. `Engine_CatalogPageLimitStillAppliesWithPartialResults` — `MaxCatalogPages` соблюдается
+   при частичных результатах + warning, страницы за лимитом не запрашиваются.
+4. `Engine_StationPageWithStreamAndLinksContinuesCrawl` — дочерняя страница с потоком
+   и ссылкой: поток сохранён, ссылка продолжает обход (задокументировано и протестировано).
+
+**Результат: [синтаксис] OK; [тесты] не выполнялись** (см. §7).
+
+### R4. Группировка потоков из JSON API
+
+**Что было:** `Walk()` создавал отдельный `StationCandidate` на каждый найденный URL —
+несколько качеств одной станции давали несколько одинаковых станций.
+
+**Как исправлено:** в `JsonApiResolver` введены группы `StationGroup`: ближайший объект-контейнер
+с идентификатором (`id`/`station_id`/`uuid`, строковые и числовые) или названием
+(`name`/`title`/…) образует станцию; все URL-строки в пределах контейнера (включая вложенные
+объекты вида `{quality, url}`) попадают в один кандидат с метками качества. Ключ группы:
+`id` при наличии, иначе — отдельный контейнер на каждый объект с названием, поэтому
+две разные станции с одинаковыми названиями не сливаются, а потоки без идентификаторов
+группируются в корне ответа. Дедуп URL внутри станции (без учёта регистра), сохранены
+`Name`, `WebsiteUrl`, `DiscoveryEvidence`, `FoundOnPageUrl`, `Format`, `Confidence` (0.8),
+`Method=SiteAdapter`, корректные URL (без фрагмента) и метки. Защита от больших JSON:
+глубина ≤ 24, ≤ 100 групп, ≤ 32 потоков на станцию, общий потолок потоков; размер ответа
+ограничен `MaxPageBytes`; некорректный JSON игнорируется (`JsonException`).
+
+**Тесты** (`JsonApiDiscoveryTests`, +6):
+1. `JsonApi_GroupsStreamQualitiesOfOneStation` — одна станция, два качества → один кандидат,
+   два потока, метки «128 kbps»/«160 kbps».
+2. `JsonApi_GroupsDifferentFormatsOfOneStation` — MP3 + HLS одной станции → один кандидат
+   с корректными `Format`.
+3. `JsonApi_KeepsDifferentStationIdsSeparate` — разные ID → отдельные кандидаты.
+4. `JsonApi_DoesNotMergeStationsWithSameName` — одинаковые названия (с id и без) → не объединяются.
+5. `JsonApi_DeduplicatesSameUrlWithinStation` — одинаковые URL (в т.ч. разный регистр хоста)
+   внутри станции → один поток.
+6. `JsonApi_HandlesJsonWithoutStationIdentifiers` — JSON без идентификаторов → корректная
+   группировка в корне.
+
+**Результат: [синтаксис] OK; [тесты] не выполнялись** (см. §7).
+
+### R5. Проверка HTTP-метода для обнаруживаемых API
+
+**Что было:** `EndpointLiteralRegex` находил `fetch(url)`, но второй аргумент
+`fetch('/api', { method: 'POST' })` не анализировался — POST-вызов считался
+подтверждённым GET-эндпоинтом.
+
+**Как исправлено:** для вызовов `fetch()` разбор продолжается после URL-литерала:
+нет второго аргумента — GET; второй аргумент — только объект `options` (иной аргумент —
+пропуск с предупреждением); внутри объекта `method: 'GET'` — разрешён, любой другой
+литеральный метод (`POST`/`PUT`/`PATCH`/`DELETE`/иные) — пропуск с предупреждением
+«…с методом X — разрешены только GET…»; `method:` с не-литеральным значением (переменная,
+шаблон) — пропуск с предупреждением о вычисляемом методе; объект без `method` — GET по
+умолчанию. Вложенные скобки и строки в `options` учитываются (парсер с лимитом 800 символов).
+`getJSON()` и `axios.get()` сохранены без изменений. JavaScript не исполняется.
+
+**Тесты** (`JsonApiDiscoveryTests`, +8 unit + 1 engine):
+1. `FindEndpoints_FetchWithoutOptionsIsAllowed` — `fetch('/api/stations')` разрешён.
+2. `FindEndpoints_FetchWithExplicitGetIsAllowed` — `{ method: 'GET' }` разрешён.
+3. `FindEndpoints_FetchWithPostIsSkipped` — POST пропущен + предупреждение.
+4. `FindEndpoints_FetchWithPutIsSkipped` — PUT пропущен + предупреждение.
+5. `FindEndpoints_FetchWithDynamicMethodIsSkipped` — вычисляемый метод пропущен + предупреждение.
+6. `FindEndpoints_GetJsonIsSupported` — `getJSON` поддерживается.
+7. `FindEndpoints_AxiosGetIsSupported` — `axios.get` поддерживается.
+8. `FindEndpoints_PostDoesNotBlockOtherGetEndpoints` — POST не блокирует другие GET-эндпоинты.
+9. `Engine_PostFetchIsSkippedButGetFetchWorks` — сквозной: POST не запрашивается, GET запрошен
+   и даёт кандидата, предупреждение присутствует.
+
+**Результат: [синтаксис] OK; [тесты] не выполнялись** (см. §7).
+
+### Регрессионная проверка (§7 задания)
+
+**[анализ кода]** повторно прослежены против новых механизмов: 1.FM (`OneFmStreamResolver` —
+переведён на единый бюджет, поведение и warning не менялись), Triton Digital
+(`JavaScriptDiscoveryParser` — не изменялся), HTML/JavaScript/iframe-конвейеры
+(не переустроены), M3U/M3U8/PLS/XSPF/WPL/ASX и HLS (`PlaylistParser`/`IsExpandablePlaylist`
+— не изменялись), sitemap и ограниченный каталог (работают на том же бюджете),
+SSRF-защита (`SafeHttpDiscoveryClient.ValidatePublicHttpUriAsync` — не изменялась,
+добавлен только подсчёт редиректов в возврате документа). Первоначальные тесты не удалялись
+и не ослаблялись: `git diff` от базы PR #6 по `tests/` включает только добавления и
+расширение `CatalogCrawlTests`/`JsonApiDiscoveryTests`/`FakeDiscoveryHttpClient`.
+
+**[синтаксис]** tree-sitter — 26/26 файлов чисты.
+**[сборка] и [тесты] НЕ выполнялись** — `dotnet`/`mono`/`msbuild` отсутствуют (§7).
+Статический подсчёт: Discovery.Tests **106** `[TestMethod]` (+30 в этой доработке).
+Это не прогон и не выдаётся за него.
