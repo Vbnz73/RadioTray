@@ -20,6 +20,9 @@ namespace RadioTray.Discovery
         private readonly bool _ownsClient;
         private readonly int _maxRedirects;
         private readonly int _timeoutSeconds;
+        // Резолвер DNS выделен для детерминированных тестов: тесты подменяют его и не
+        // зависят от внешнего DNS/сети. В бою — системный Dns.GetHostAddressesAsync.
+        private readonly Func<string, Task<IPAddress[]>> _resolveDns;
 
         public SafeHttpDiscoveryClient(DiscoveryOptions options)
         {
@@ -40,6 +43,7 @@ namespace RadioTray.Discovery
                 Timeout = Timeout.InfiniteTimeSpan
             };
             _ownsClient = true;
+            _resolveDns = host => Dns.GetHostAddressesAsync(host);
             // Некоторые радиосайты блокируют неизвестные User-Agent. Используем обычный браузерный заголовок.
             _client.DefaultRequestHeaders.UserAgent.ParseAdd(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
@@ -47,16 +51,22 @@ namespace RadioTray.Discovery
         }
 
         /// <summary>
-        /// Конструктор с подменённым HttpClient (используется в тестах для проверки
-        /// порядка сетевых обращений). Клиентом не владеет и не освобождается.
+        /// Конструктор с подменённым HttpClient и DNS-резолвером (используется в тестах
+        /// для проверки порядка сетевых обращений без обращения к внешнему DNS и сети).
+        /// Клиентом не владеет и не освобождается; <paramref name="resolveDns"/> = null —
+        /// системный резолвер.
         /// </summary>
-        public SafeHttpDiscoveryClient(DiscoveryOptions options, HttpClient client)
+        public SafeHttpDiscoveryClient(
+            DiscoveryOptions options,
+            HttpClient client,
+            Func<string, Task<IPAddress[]>>? resolveDns = null)
         {
             if (options == null) throw new ArgumentNullException(nameof(options));
             _client = client ?? throw new ArgumentNullException(nameof(client));
             _maxRedirects = Math.Max(0, options.MaxRedirects);
             _timeoutSeconds = Math.Max(1, options.TimeoutSeconds);
             _ownsClient = false;
+            _resolveDns = resolveDns ?? (host => Dns.GetHostAddressesAsync(host));
         }
 
         /// <summary>
@@ -98,13 +108,16 @@ namespace RadioTray.Discovery
                             throw new InvalidOperationException(
                                 "Политика безопасности: редирект на другой origin запрещён до сетевого обращения: " + current);
 
-                        // Первый ход оплачен вызывающим кодом; каждый переход редиректа — отдельный
-                        // сетевой ход: слот запрашивается заранее, без списания задним числом.
+                        // SSRF-проверка адреса и публичности IP — до списания слота:
+                        // запрещённый адрес не расходует бюджет на несуществующий запрос.
+                        await ValidatePublicHttpUriAsync(current, timeout.Token).ConfigureAwait(false);
+
+                        // Первый ход оплачен вызывающим кодом (проверка не списывает повторно);
+                        // каждый разрешённый redirect-hop — отдельный сетевой ход: слот
+                        // запрашивается только после политики и SSRF, до отправки.
                         if (redirect > 0 && tryAcquireRequestSlot != null && !tryAcquireRequestSlot())
                             throw new InvalidOperationException(
                                 "Достигнут лимит количества страниц и плейлистов для одного анализа.");
-
-                        await ValidatePublicHttpUriAsync(current, timeout.Token).ConfigureAwait(false);
 
                     using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                     using (var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
@@ -169,7 +182,7 @@ namespace RadioTray.Discovery
             return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
         }
 
-        private static async Task ValidatePublicHttpUriAsync(Uri uri, CancellationToken cancellationToken)
+        private async Task ValidatePublicHttpUriAsync(Uri uri, CancellationToken cancellationToken)
         {
             if (uri == null || !uri.IsAbsoluteUri ||
                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
@@ -189,8 +202,9 @@ namespace RadioTray.Discovery
                 addresses = new[] { literal };
             else
             {
-                // DNS API .NET Framework не принимает CancellationToken: ограничиваем ожидание тайм-аутом сеанса.
-                var lookup = Dns.GetHostAddressesAsync(host);
+                // Резолвер (системный или подменённый в тестах) не принимает CancellationToken:
+                // ограничиваем ожидание тайм-аутом сеанса.
+                var lookup = _resolveDns(host);
                 using (var dnsWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
                     var cancelled = Task.Delay(Timeout.Infinite, dnsWait.Token);
