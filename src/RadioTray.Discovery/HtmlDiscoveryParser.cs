@@ -11,8 +11,10 @@ namespace RadioTray.Discovery
     /// <summary>Извлекает потоковые адреса из статического HTML без запуска JavaScript.</summary>
     public sealed class HtmlDiscoveryParser
     {
+        // Абсолютные (https://...) и protocol-relative (//cdn.example/...) адреса,
+        // включая экранированный вид JSON (https:\/\/...).
         private static readonly Regex ScriptUrlRegex =
-            new Regex(@"https?:\\?/\\?/[^""'\s<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            new Regex(@"(?:(?:https?:)?\\?/\\?/)[^""'\s<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public IList<Uri> GetFrameUris(string html, Uri pageUri)
         {
@@ -114,58 +116,26 @@ namespace RadioTray.Discovery
             // несколько качеств — извлекаем каждое, а не только первое попавшееся.
             foreach (var element in document.QuerySelectorAll(
                 "audio[src], audio source[src], video source[src], a[href], link[href], " +
-                "[data-stream], [data-src], [data-url], [data-station-url], [data-station-url-fallback], [data-track], [data-track96], [data-track128], [data-track256]"))
+                "[data-stream], [data-src], [data-url], [data-station-url], [data-station-url-fallback]"))
             {
-                var isAudioElement = element.LocalName.Equals("audio", StringComparison.OrdinalIgnoreCase) ||
-                    element.ParentElement?.LocalName.Equals("audio", StringComparison.OrdinalIgnoreCase) == true;
-                var type = element.GetAttribute("type") ?? string.Empty;
-                var stationName = FindStationName(element, defaultName);
-                var method = isAudioElement ? DiscoveryMethod.HtmlAudioElement : DiscoveryMethod.HtmlLink;
-                var labelBase = FirstNonEmpty(
-                    element.GetAttribute("data-station-title"),
-                    element.GetAttribute("data-title"),
-                    element.GetAttribute("title"),
-                    element.GetAttribute("aria-label"),
-                    CleanText(element.TextContent));
+                ProcessElement(element, pageUri, defaultName, candidates, onlyDataAttributes: false);
+            }
 
-                foreach (var attribute in element.Attributes)
-                {
-                    var attributeName = attribute.Name.ToLowerInvariant();
-                    var isStreamAttribute =
-                        attributeName == "src" || attributeName == "href" ||
-                        attributeName == "data-stream" || attributeName == "data-src" ||
-                        attributeName == "data-url" || attributeName == "data-station-url" ||
-                        attributeName == "data-station-url-fallback" ||
-                        attributeName.StartsWith("data-track", StringComparison.Ordinal);
+            // data-track160 и другие нестандартные quality-переключатели не перечисляются поимённо:
+            // обходим все data-* атрибуты и оставляем только те, что похожи на адрес потока.
+            foreach (var element in document.QuerySelectorAll("*"))
+            {
+                ProcessElement(element, pageUri, defaultName, candidates, onlyDataAttributes: true);
+            }
 
-                    if (!isStreamAttribute || !TryResolveHttpUrl(attribute.Value, pageUri, out var streamUri))
-                        continue;
-
-                    // Значение data-track* само по себе является явной настройкой плеера,
-                    // даже если URL не имеет расширения (.mp3/.aac), например /radio128.
-                    var isTrackAttribute = attributeName.StartsWith("data-track", StringComparison.Ordinal);
-                    var isLikelyStream = isAudioElement || isTrackAttribute ||
-                        IsLikelyStreamUrl(streamUri, type);
-                    if (!isLikelyStream)
-                        continue;
-
-                    var quality = attributeName == "data-track"
-                        ? "Основной поток"
-                        : attributeName.StartsWith("data-track", StringComparison.Ordinal)
-                            ? attributeName.Substring("data-track".Length)
-                            : string.Empty;
-                    var label = FirstNonEmpty(
-                        string.IsNullOrWhiteSpace(quality) ? null : labelBase + " (" + quality + ")",
-                        labelBase,
-                        streamUri.Segments.LastOrDefault()?.Trim('/'),
-                        streamUri.Host);
-
-                    var confidence = isAudioElement ? 0.95 :
-                        (isTrackAttribute || attributeName.StartsWith("data-station-url", StringComparison.Ordinal)
-                            ? 0.9 : (IsPlaylistUrl(streamUri) ? 0.85 : 0.75));
-
-                    AddStream(candidates, stationName, pageUri, streamUri, label, type, method, confidence);
-                }
+            // JSON-конфигурации страницы: <script type="application/json"> и подобные блоки.
+            // Извлекаем строковые значения, похожие на адреса потоков, с обычной фильтрацией.
+            foreach (var script in document.QuerySelectorAll("script"))
+            {
+                var scriptType = script.GetAttribute("type") ?? string.Empty;
+                if (scriptType.IndexOf("json", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                ParseJsonConfiguration(script.TextContent ?? string.Empty, pageUri, defaultName, candidates);
             }
 
             // Конфигурации плееров часто содержат URL в JSON или JavaScript.
@@ -209,6 +179,154 @@ namespace RadioTray.Discovery
             }
 
             return candidates.Values.Where(candidate => candidate.Streams.Count > 0).ToList();
+        }
+
+        /// <summary>
+        /// Извлекает обычные ссылки страницы для ограниченного обхода каталога:
+        /// абсолютные HTTP(S)-адреса, без фрагментов, без дублей. Фильтр origin
+        /// применяется вызывающей стороной (CatalogUrlPolicy).
+        /// </summary>
+        public IList<Uri> GetLinkUris(string html, Uri pageUri)
+        {
+            if (html == null) throw new ArgumentNullException(nameof(html));
+            if (pageUri == null) throw new ArgumentNullException(nameof(pageUri));
+
+            var document = new HtmlParser().ParseDocument(html);
+            var links = new List<Uri>();
+            foreach (var anchor in document.QuerySelectorAll("a[href]"))
+            {
+                if (!TryResolveHttpUrl(anchor.GetAttribute("href"), pageUri, out var linkUri))
+                    continue;
+
+                var normalized = CatalogUrlPolicy.Normalize(linkUri);
+                if (!links.Any(existing => string.Equals(existing.AbsoluteUri, normalized.AbsoluteUri,
+                    StringComparison.OrdinalIgnoreCase)))
+                {
+                    links.Add(normalized);
+                }
+            }
+
+            return links;
+        }
+
+        private static void ProcessElement(
+            AngleSharp.Dom.IElement element,
+            Uri pageUri,
+            string defaultName,
+            IDictionary<string, StationCandidate> candidates,
+            bool onlyDataAttributes)
+        {
+            var isAudioElement = element.LocalName.Equals("audio", StringComparison.OrdinalIgnoreCase) ||
+                element.ParentElement?.LocalName.Equals("audio", StringComparison.OrdinalIgnoreCase) == true;
+            var type = element.GetAttribute("type") ?? string.Empty;
+            var stationName = FindStationName(element, defaultName);
+            var method = isAudioElement ? DiscoveryMethod.HtmlAudioElement : DiscoveryMethod.HtmlLink;
+            var labelBase = FirstNonEmpty(
+                element.GetAttribute("data-station-title"),
+                element.GetAttribute("data-title"),
+                element.GetAttribute("title"),
+                element.GetAttribute("aria-label"),
+                CleanText(element.TextContent));
+
+            foreach (var attribute in element.Attributes)
+            {
+                var attributeName = attribute.Name.ToLowerInvariant();
+                if (onlyDataAttributes && !attributeName.StartsWith("data-", StringComparison.Ordinal))
+                    continue;
+
+                var isStreamAttribute =
+                    attributeName == "src" || attributeName == "href" ||
+                    attributeName == "data-stream" || attributeName == "data-src" ||
+                    attributeName == "data-url" || attributeName == "data-station-url" ||
+                    attributeName == "data-station-url-fallback" ||
+                    attributeName.StartsWith("data-track", StringComparison.Ordinal) ||
+                    attributeName.StartsWith("data-", StringComparison.Ordinal);
+
+                if (!isStreamAttribute || !TryResolveHttpUrl(attribute.Value, pageUri, out var streamUri))
+                    continue;
+
+                // Значение data-track* само по себе является явной настройкой плеера,
+                // даже если URL не имеет расширения (.mp3/.aac), например /radio128.
+                // Прочие data-* атрибуты проходят обычную фильтрацию: не каждый URL — поток.
+                var isTrackAttribute = attributeName.StartsWith("data-track", StringComparison.Ordinal);
+                var isLikelyStream = isAudioElement || isTrackAttribute ||
+                    IsLikelyStreamUrl(streamUri, type);
+                if (!isLikelyStream)
+                    continue;
+
+                var quality = attributeName == "data-track"
+                    ? "Основной поток"
+                    : attributeName.StartsWith("data-track", StringComparison.Ordinal)
+                        ? attributeName.Substring("data-track".Length)
+                        : string.Empty;
+                var label = FirstNonEmpty(
+                    string.IsNullOrWhiteSpace(quality) ? null : labelBase + " (" + quality + ")",
+                    labelBase,
+                    streamUri.Segments.LastOrDefault()?.Trim('/'),
+                    streamUri.Host);
+
+                var confidence = isAudioElement ? 0.95 :
+                    (isTrackAttribute || attributeName.StartsWith("data-station-url", StringComparison.Ordinal)
+                        ? 0.9 : (IsPlaylistUrl(streamUri) ? 0.85 : 0.75));
+
+                AddStream(candidates, stationName, pageUri, streamUri, label, type, method, confidence);
+            }
+        }
+
+        private static void ParseJsonConfiguration(
+            string json,
+            Uri pageUri,
+            string defaultName,
+            IDictionary<string, StationCandidate> candidates)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                return;
+
+            try
+            {
+                using (var document = System.Text.Json.JsonDocument.Parse(json))
+                    WalkJsonStrings(document.RootElement, defaultName, pageUri, candidates, 0);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Блок не является корректным JSON — не ошибка анализа.
+            }
+        }
+
+        private static void WalkJsonStrings(
+            System.Text.Json.JsonElement element,
+            string stationName,
+            Uri pageUri,
+            IDictionary<string, StationCandidate> candidates,
+            int depth)
+        {
+            if (depth > 24)
+                return;
+
+            switch (element.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.Object:
+                    foreach (var property in element.EnumerateObject())
+                        WalkJsonStrings(property.Value, stationName, pageUri, candidates, depth + 1);
+                    break;
+
+                case System.Text.Json.JsonValueKind.Array:
+                    foreach (var item in element.EnumerateArray())
+                        WalkJsonStrings(item, stationName, pageUri, candidates, depth + 1);
+                    break;
+
+                case System.Text.Json.JsonValueKind.String:
+                    var raw = element.GetString();
+                    if (string.IsNullOrWhiteSpace(raw) ||
+                        !TryResolveHttpUrl(raw, pageUri, out var streamUri) ||
+                        !IsLikelyStreamUrl(streamUri, string.Empty))
+                        return;
+
+                    AddStream(candidates, stationName, pageUri, streamUri,
+                        streamUri.Segments.LastOrDefault()?.Trim('/') ?? streamUri.Host,
+                        string.Empty, DiscoveryMethod.PlayerConfiguration, 0.65);
+                    break;
+            }
         }
 
         private static void AddStream(

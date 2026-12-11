@@ -471,22 +471,5 @@ namespace RadioTray.Discovery.Tests
                 stream.Url == "https://playerservices.streamtheworld.com/api/livestream-redirect/DEEP_RADIO.mp3"));
         }
 
-        private sealed class FakeDiscoveryHttpClient : IDiscoveryHttpClient
-        {
-            private readonly Dictionary<string, DiscoveryHttpDocument> _documents =
-                new Dictionary<string, DiscoveryHttpDocument>(StringComparer.OrdinalIgnoreCase);
-
-            public void Add(Uri uri, string contentType, string content)
-            {
-                _documents[uri.AbsoluteUri] = new DiscoveryHttpDocument(uri, contentType, Encoding.UTF8.GetBytes(content));
-            }
-
-            public Task<DiscoveryHttpDocument> GetAsync(Uri uri, int maxBytes, CancellationToken cancellationToken)
-            {
-                if (!_documents.TryGetValue(uri.AbsoluteUri, out var document))
-                    throw new InvalidOperationException("Fixture not found: " + uri);
-                return Task.FromResult(document);
-            }
-        }
     }
 }
