@@ -30,6 +30,10 @@ namespace RadioTray.Discovery
         private const string NoStationsWarning =
             "Не удалось обнаружить ни одной станции или потока.";
 
+        /// <summary>Единый текст предупреждения при исчерпании общего бюджета MaxRequests.</summary>
+        private const string RequestsLimitWarning =
+            "Достигнут лимит количества страниц и плейлистов для одного анализа.";
+
         public RadioDiscoveryEngine(
             IDiscoveryHttpClient http,
             DiscoveryOptions? options = null,
@@ -71,10 +75,12 @@ namespace RadioTray.Discovery
                 var startResult = await DiscoverUriAsync(startUri, session, warnings, budget, 0, 0,
                     suppressNoStreamWarning: true, cancellationToken).ConfigureAwait(false);
 
-                // Этап A: стартовая страница оказалась каталогом без потоков —
-                // ограниченный обход sitemap и внутренних ссылок.
-                if (session.Candidates.Count == 0 && startResult != null && startResult.Html != null)
+                // Этап A: ограниченный обход каталога по внутренним ссылкам — запускается и при
+                // частичных результатах (дочерние страницы могут содержать дополнительные станции).
+                // Полный обход по sitemap выполняется, когда на стартовой странице потоков нет.
+                if (startResult != null && startResult.Html != null)
                     await DiscoverCatalogAsync(startUri, startResult, session, warnings, budget,
+                        includeSitemap: session.Candidates.Count == 0,
                         cancellationToken).ConfigureAwait(false);
 
                 if (session.Candidates.Count == 0)
@@ -129,14 +135,14 @@ namespace RadioTray.Discovery
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Дедупликация: повторный URL не расходует бюджет и не выполняет новый запрос.
             if (!budget.TryVisit(uri.AbsoluteUri))
                 return null;
 
-            // Ограничиваем число уникальных сетевых запросов за один сеанс.
-            if (budget.Visited.Count > budget.MaxRequests)
+            // Единый общий бюджет: ровно один слот на один вызов GetAsync, без off-by-one.
+            if (!budget.TryBeginRequest())
             {
-                const string warning = "Достигнут лимит количества страниц и плейлистов для одного анализа.";
-                if (!warnings.Contains(warning)) warnings.Add(warning);
+                AddWarning(warnings, RequestsLimitWarning);
                 return null;
             }
 
@@ -145,7 +151,13 @@ namespace RadioTray.Discovery
             {
                 var limit = IsPlaylistUri(uri) ? _options.MaxPlaylistBytes : _options.MaxPageBytes;
                 document = await _http.GetAsync(uri, limit, cancellationToken).ConfigureAwait(false);
+                budget.RecordRedirects(document.RedirectCount);
                 budget.TryVisit(document.FinalUri.AbsoluteUri);
+            }
+            catch (OperationCanceledException)
+            {
+                // Отмена — не ошибка анализа: пробрасывается наверх, статус сеанса становится Cancelled.
+                throw;
             }
             catch (Exception ex)
             {
@@ -254,22 +266,21 @@ namespace RadioTray.Discovery
                 var scriptUri = item.Item1;
                 var depth = item.Item2;
 
-                if (budget.Visited.Contains(scriptUri.AbsoluteUri))
+                if (!budget.TryVisit(scriptUri.AbsoluteUri))
                     continue;
 
-                if (budget.Visited.Count >= budget.MaxRequests)
+                if (!budget.TryBeginRequest())
                 {
-                    const string warning = "Достигнут общий лимит запросов при обходе JavaScript-модулей.";
-                    if (!warnings.Contains(warning)) warnings.Add(warning);
+                    AddWarning(warnings, RequestsLimitWarning);
                     break;
                 }
 
-                budget.Visited.Add(scriptUri.AbsoluteUri);
                 processed++;
                 try
                 {
                     var document = await _http.GetAsync(scriptUri, _options.MaxScriptBytes, cancellationToken)
                         .ConfigureAwait(false);
+                    budget.RecordRedirects(document.RedirectCount);
                     budget.TryVisit(document.FinalUri.AbsoluteUri);
                     var scriptText = document.GetText();
 
@@ -320,17 +331,23 @@ namespace RadioTray.Discovery
             DiscoverySession session,
             IList<string> warnings,
             CrawlBudget budget,
+            bool includeSitemap,
             CancellationToken cancellationToken)
         {
-            if (budget.Visited.Count > budget.MaxRequests)
+            if (budget.IsExhausted())
+            {
+                AddWarning(warnings, RequestsLimitWarning);
                 return;
+            }
 
             var links = startResult.Html != null
                 ? _htmlParser.GetLinkUris(startResult.Html, startResult.FinalUri)
                 : new List<Uri>();
 
-            var sitemapUrls = await CollectSitemapUrisAsync(startUri, budget, warnings, cancellationToken)
-                .ConfigureAwait(false);
+            var sitemapUrls = includeSitemap
+                ? await CollectSitemapUrisAsync(startUri, budget, warnings, cancellationToken)
+                    .ConfigureAwait(false)
+                : new List<Uri>();
 
             var queue = new Queue<Tuple<Uri, int>>();
             var enqueued = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -358,8 +375,11 @@ namespace RadioTray.Discovery
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (budget.Visited.Count > budget.MaxRequests)
+                if (budget.IsExhausted())
+                {
+                    AddWarning(warnings, RequestsLimitWarning);
                     break;
+                }
 
                 if (budget.CatalogPagesUsed >= Math.Max(1, _options.MaxCatalogPages))
                 {
@@ -375,13 +395,13 @@ namespace RadioTray.Discovery
                     continue;
 
                 budget.CatalogPagesUsed++;
-                var candidatesBeforePage = session.Candidates.Count;
                 var loaded = await DiscoverUriAsync(pageUri, session, warnings, budget, 0, 0,
                     suppressNoStreamWarning: true, cancellationToken).ConfigureAwait(false);
 
-                // Страницы без потоков — источник новых ссылок, если глубина ещё позволяет.
+                // Ссылки добавляем и со страниц, где поток уже найден: страница станции может
+                // вести к другим станциям каталога. Расширение ограничено лимитами глубины,
+                // страниц каталога и общего бюджета запросов — обход не становится бесконтрольным.
                 if (loaded != null && loaded.Html != null &&
-                    session.Candidates.Count == candidatesBeforePage &&
                     depth < Math.Max(0, _options.MaxCatalogDepth))
                 {
                     Enqueue(_htmlParser.GetLinkUris(loaded.Html, loaded.FinalUri), depth + 1);
@@ -408,15 +428,24 @@ namespace RadioTray.Discovery
             var authority = startUri.GetLeftPart(UriPartial.Authority);
 
             // robots.txt опционален: его отсутствие — норма, а не ошибка анализа.
+            // Запрос robots учитывается в общем бюджете наравне со страницами.
             try
             {
                 var robotsUri = new Uri(authority + "/robots.txt");
                 if (budget.TryVisit(robotsUri.AbsoluteUri))
                 {
-                    var robots = await _http.GetAsync(robotsUri, MaxRobotsBytes, cancellationToken)
-                        .ConfigureAwait(false);
-                    foreach (var sitemapUri in _sitemapParser.ParseRobotsSitemaps(robots.GetText(), robots.FinalUri))
-                        discovered.Add(sitemapUri);
+                    if (!budget.TryBeginRequest())
+                    {
+                        AddWarning(warnings, RequestsLimitWarning);
+                    }
+                    else
+                    {
+                        var robots = await _http.GetAsync(robotsUri, MaxRobotsBytes, cancellationToken)
+                            .ConfigureAwait(false);
+                        budget.RecordRedirects(robots.RedirectCount);
+                        foreach (var sitemapUri in _sitemapParser.ParseRobotsSitemaps(robots.GetText(), robots.FinalUri))
+                            discovered.Add(sitemapUri);
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -440,8 +469,11 @@ namespace RadioTray.Discovery
                    budget.SitemapsUsed < Math.Max(1, _options.MaxSitemaps))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (budget.Visited.Count > budget.MaxRequests)
+                if (budget.IsExhausted())
+                {
+                    AddWarning(warnings, RequestsLimitWarning);
                     break;
+                }
 
                 var sitemapUri = CatalogUrlPolicy.Normalize(pending.Dequeue());
                 if (!seenSitemaps.Add(sitemapUri.AbsoluteUri))
@@ -458,12 +490,20 @@ namespace RadioTray.Discovery
                 if (!budget.TryVisit(sitemapUri.AbsoluteUri))
                     continue;
 
+                if (!budget.TryBeginRequest())
+                {
+                    AddWarning(warnings, RequestsLimitWarning);
+                    break;
+                }
+
                 budget.SitemapsUsed++;
                 SitemapDocument parsed;
                 try
                 {
                     var document = await _http.GetAsync(sitemapUri, _options.MaxPageBytes, cancellationToken)
                         .ConfigureAwait(false);
+                    budget.RecordRedirects(document.RedirectCount);
+                    budget.TryVisit(document.FinalUri.AbsoluteUri);
                     parsed = _sitemapParser.Parse(document.GetText(), document.FinalUri);
                 }
                 catch (OperationCanceledException)
@@ -565,6 +605,13 @@ namespace RadioTray.Discovery
                             .ConfigureAwait(false);
                 }
             }
+        }
+
+        /// <summary>Добавляет предупреждение один раз (дедупликация диагностических сообщений).</summary>
+        private static void AddWarning(IList<string> warnings, string warning)
+        {
+            if (!warnings.Contains(warning))
+                warnings.Add(warning);
         }
 
         private static bool IsExpandablePlaylist(StreamFormat format)

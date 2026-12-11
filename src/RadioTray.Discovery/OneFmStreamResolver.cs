@@ -29,20 +29,25 @@ namespace RadioTray.Discovery
             if (context == null) throw new ArgumentNullException(nameof(context));
 
             var apiUri = new Uri("https://api.1cloud.fm/api/channels?optimized=true");
-            if (context.Budget.Visited.Contains(apiUri.AbsoluteUri))
+            if (!context.Budget.TryVisit(apiUri.AbsoluteUri))
                 return new List<StationCandidate>();
 
-            if (context.Budget.Visited.Count >= Math.Max(1, context.Options.MaxRequests))
+            // Единый общий бюджет MaxRequests действует и на этот адаптер.
+            if (!context.Budget.TryBeginRequest())
             {
-                context.Warnings.Add("Не удалось запросить каталог 1.FM: достигнут лимит HTTP-запросов.");
+                const string limitWarning =
+                    "Достигнут лимит количества страниц и плейлистов для одного анализа.";
+                if (!context.Warnings.Contains(limitWarning))
+                    context.Warnings.Add(limitWarning);
                 return new List<StationCandidate>();
             }
 
-            context.Budget.Visited.Add(apiUri.AbsoluteUri);
             try
             {
                 var document = await context.Http.GetAsync(apiUri, context.Options.MaxPageBytes, cancellationToken)
                     .ConfigureAwait(false);
+                context.Budget.RecordRedirects(document.RedirectCount);
+                context.Budget.TryVisit(document.FinalUri.AbsoluteUri);
                 var candidates = OneFmCatalogParser.Parse(document.GetText(), context.PageUri);
                 if (candidates.Count == 0)
                     context.Warnings.Add("API 1.FM ответил, но в каталоге не найдено ни одного канала с адресом потока.");

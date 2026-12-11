@@ -149,5 +149,308 @@ namespace RadioTray.Discovery.Tests
                 string.Join(", ", endpoints.Select(uri => uri.AbsoluteUri)));
             Assert.IsTrue(warnings.Any(warning => warning.Contains("вычисляемым адресом")));
         }
+
+        // --- RT-DISCOVERY-001-R4: группировка потоков одной станции из JSON API ---
+
+        [TestMethod]
+        public async Task JsonApi_GroupsStreamQualitiesOfOneStation()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/stations.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/stations.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[{\"id\":1,\"name\":\"FM One\",\"streams\":[" +
+                "{\"quality\":\"128 kbps\",\"url\":\"https://cdn.test/one128.mp3\"}," +
+                "{\"quality\":\"160 kbps\",\"url\":\"https://cdn.test/one160.mp3\"}]}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Два качества одной станции должны сгруппироваться в один кандидат.");
+            var station = result.Session.Candidates[0];
+            Assert.AreEqual("FM One", station.Name);
+            Assert.AreEqual(2, station.Streams.Count);
+            Assert.AreEqual("https://cdn.test/one128.mp3", station.Streams[0].Url);
+            Assert.AreEqual("128 kbps", station.Streams[0].Label);
+            Assert.AreEqual("https://cdn.test/one160.mp3", station.Streams[1].Url);
+            Assert.AreEqual("160 kbps", station.Streams[1].Label);
+        }
+
+        [TestMethod]
+        public async Task JsonApi_GroupsDifferentFormatsOfOneStation()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/config.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/config.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"id\":7,\"name\":\"Mixed\"," +
+                "\"stream\":\"https://cdn.test/mix.mp3\"," +
+                "\"hls\":\"https://cdn.test/mix.m3u8\"}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "MP3 и HLS одной станции — один кандидат.");
+            var station = result.Session.Candidates[0];
+            Assert.AreEqual(2, station.Streams.Count);
+            Assert.IsTrue(station.Streams.Any(stream =>
+                    stream.Url == "https://cdn.test/mix.mp3" && stream.Format == StreamFormat.DirectAudio));
+            Assert.IsTrue(station.Streams.Any(stream =>
+                    stream.Url == "https://cdn.test/mix.m3u8" && stream.Format == StreamFormat.HLS));
+        }
+
+        [TestMethod]
+        public async Task JsonApi_KeepsDifferentStationIdsSeparate()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/stations.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/stations.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[" +
+                "{\"id\":1,\"name\":\"Alpha\",\"stream\":\"https://cdn.test/a.mp3\"}," +
+                "{\"id\":2,\"name\":\"Beta\",\"stream\":\"https://cdn.test/b.mp3\"}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Станции с разными идентификаторами не объединяются.");
+            Assert.AreEqual("Alpha", result.Session.Candidates[0].Name);
+            Assert.AreEqual("Beta", result.Session.Candidates[1].Name);
+        }
+
+        [TestMethod]
+        public async Task JsonApi_DoesNotMergeStationsWithSameName()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/stations.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/stations.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stations\":[" +
+                "{\"id\":1,\"name\":\"Same\",\"stream\":\"https://cdn.test/s1.mp3\"}," +
+                "{\"id\":2,\"name\":\"Same\",\"stream\":\"https://cdn.test/s2.mp3\"}]}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Разные станции с одинаковыми названиями не объединяются.");
+            Assert.IsTrue(result.Session.Candidates.All(item => item.Name == "Same"));
+            Assert.AreNotEqual(result.Session.Candidates[0].Streams[0].Url,
+                result.Session.Candidates[1].Streams[0].Url);
+
+            // Тот же принцип без идентификаторов: отдельные объекты — отдельные станции.
+            var api2 = new Uri("https://catalog.test/api/list.json");
+            fake.Add(new Uri("https://catalog.test/second"), "text/html",
+                "<html><body><script>fetch('/api/list.json');</script></body></html>");
+            fake.Add(api2, "application/json",
+                "{\"list\":[" +
+                "{\"name\":\"Same\",\"stream\":\"https://cdn.test/t1.mp3\"}," +
+                "{\"name\":\"Same\",\"stream\":\"https://cdn.test/t2.mp3\"}]}");
+
+            var result2 = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(new Uri("https://catalog.test/second").AbsoluteUri,
+                    CancellationToken.None);
+
+            Assert.AreEqual(2, result2.Session.Candidates.Count,
+                "Станции без id с одинаковыми названиями не объединяются.");
+            Assert.IsTrue(result2.Session.Candidates.All(item => item.Name == "Same"));
+        }
+
+        [TestMethod]
+        public async Task JsonApi_DeduplicatesSameUrlWithinStation()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/station.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/station.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"name\":\"Dup\"," +
+                "\"stream\":\"https://cdn.test/x.mp3\"," +
+                "\"streamAlt\":\"https://CDN.test/x.mp3\"," +
+                "\"also\":\"https://cdn.test/x.mp3\"}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.AreEqual(1, result.Session.Candidates[0].Streams.Count,
+                "Повторяющиеся URL внутри одной станции дедуплицируются.");
+            Assert.AreEqual("https://cdn.test/x.mp3", result.Session.Candidates[0].Streams[0].Url);
+        }
+
+        [TestMethod]
+        public async Task JsonApi_HandlesJsonWithoutStationIdentifiers()
+        {
+            var root = new Uri("https://catalog.test/");
+            var api = new Uri("https://catalog.test/api/streams.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/streams.json');</script></body></html>");
+            fake.Add(api, "application/json",
+                "{\"stream1\":\"https://cdn.test/p1.mp3\"," +
+                "\"stream2\":\"https://cdn.test/p2.mp3\"}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "JSON без идентификаторов станции: потоки объединяются в группу корня.");
+            Assert.AreEqual("catalog.test", result.Session.Candidates[0].Name);
+            Assert.AreEqual(2, result.Session.Candidates[0].Streams.Count);
+        }
+
+        // --- RT-DISCOVERY-001-R5: проверка HTTP-метода для обнаруживаемых API ---
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithoutOptionsIsAllowed()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/stations');", new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count);
+            Assert.AreEqual("https://catalog.test/api/stations", endpoints[0].AbsoluteUri);
+            Assert.AreEqual(0, warnings.Count);
+        }
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithExplicitGetIsAllowed()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/stations', { method: 'GET' });",
+                new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count,
+                "Явный GET разрешён. Найдено: " +
+                string.Join(", ", endpoints.Select(uri => uri.AbsoluteUri)));
+            Assert.IsFalse(warnings.Any(warning => warning.Contains("метод")),
+                "Предупреждений о методе быть не должно.");
+        }
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithPostIsSkipped()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/stations', { method: 'POST' });",
+                new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "POST-вызов не должен считаться подтверждённым GET-эндпоинтом.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом POST")),
+                "Пропуск POST должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithPutIsSkipped()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/stations', { method: 'PUT' });",
+                new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count);
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом PUT")));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_FetchWithDynamicMethodIsSkipped()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/stations', { method: someMethod });",
+                new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Вычисляемый метод запроса нельзя определить безопасно.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("вычисляемым методом")),
+                "Динамический метод должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_GetJsonIsSupported()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "jQuery.getJSON('/api/stations');", new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count);
+            Assert.AreEqual("https://catalog.test/api/stations", endpoints[0].AbsoluteUri);
+        }
+
+        [TestMethod]
+        public void FindEndpoints_AxiosGetIsSupported()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "axios.get('/api/stations');", new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count);
+            Assert.AreEqual("https://catalog.test/api/stations", endpoints[0].AbsoluteUri);
+        }
+
+        [TestMethod]
+        public void FindEndpoints_PostDoesNotBlockOtherGetEndpoints()
+        {
+            var warnings = new System.Collections.Generic.List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/save', { method: 'POST' }); fetch('/api/list');",
+                new Uri("https://catalog.test/"), warnings);
+
+            Assert.AreEqual(1, endpoints.Count,
+                "POST-вызов не должен блокировать обнаружение других GET-эндпоинтов. Найдено: " +
+                string.Join(", ", endpoints.Select(uri => uri.AbsoluteUri)));
+            Assert.AreEqual("https://catalog.test/api/list", endpoints[0].AbsoluteUri);
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("с методом POST")));
+        }
+
+        [TestMethod]
+        public async Task Engine_PostFetchIsSkippedButGetFetchWorks()
+        {
+            var root = new Uri("https://catalog.test/");
+            var getApi = new Uri("https://catalog.test/api/list");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/save', { method: 'POST' });</script>" +
+                "<script>fetch('/api/list');</script></body></html>");
+            fake.Add(getApi, "application/json",
+                "{\"name\":\"Station\",\"stream\":\"https://cdn.test/live.mp3\"}");
+            fake.Add(new Uri("https://catalog.test/api/save"), "application/json",
+                "{\"ok\":true}");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == getApi.AbsoluteUri),
+                "GET-эндпоинт должен быть запрошен.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/api/save", StringComparison.Ordinal)),
+                "POST-эндпоинт не должен запрашиваться через наш GET-клиент.");
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.IsTrue(result.Warnings.Any(warning => warning.Contains("с методом POST")),
+                "Пропуск POST должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
     }
 }

@@ -278,5 +278,136 @@ namespace RadioTray.Discovery.Tests
                 warning.Contains("Не удалось обнаружить ни одной станции")),
                 "Нужна итоговая диагностика отсутствия станций.");
         }
+
+        [TestMethod]
+        public async Task Engine_ExpandsCatalogWhenStartPageAlreadyHasStream()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "<a href='/radio/one'>One</a>" +
+                "<a href='/radio/two'>Two</a>" +
+                "</body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/one"), "text/html",
+                "<html><body><article data-station-name='One'>" +
+                "<audio src='https://cdn.test/one.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/two"), "text/html",
+                "<html><body><article data-station-name='Two'>" +
+                "<audio src='https://cdn.test/two.mp3'></audio></article></body></html>");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(3, result.Session.Candidates.Count,
+                "Нужны все три результата: поток со стартовой страницы и две дочерние станции. " +
+                "Найдено: " + string.Join(", ", result.Session.Candidates.Select(item => item.Name)));
+            Assert.IsTrue(result.Session.Candidates.Any(item =>
+                    item.Streams.Any(stream => stream.Url == "https://cdn.test/main.mp3")),
+                "Поток стартовой страницы должен сохраниться.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri =>
+                    uri == "https://catalog.test/radio/one"),
+                "Дочерняя страница должна быть обойдена при наличии потока на стартовой.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri =>
+                    uri == "https://catalog.test/radio/two"));
+            Assert.AreEqual(DiscoverySessionStatus.Completed, result.Session.Status,
+                "Частичные результаты не должны превращаться в предупреждения. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_RepeatedCatalogLinksDoNotCreateDuplicateRequests()
+        {
+            var root = new Uri("https://catalog.test/");
+            var station = new Uri("https://catalog.test/radio/x");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "<a href='/radio/x'>X</a>" +
+                "<a href='/radio/x'>X повторно</a>" +
+                "</body></html>");
+            fake.Add(station, "text/html",
+                "<html><body><article data-station-name='X'>" +
+                "<audio src='https://cdn.test/x.mp3'></audio></article></body></html>");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Найдены две станции без дубликатов.");
+            Assert.AreEqual(1, fake.RequestedUris.Count(uri => uri == station.AbsoluteUri),
+                "Повторная ссылка на ту же страницу не создаёт повторного запроса.");
+            Assert.AreEqual(2, fake.RequestedUris.Count,
+                "Запрошены только стартовая и одна уникальная дочерняя страница. Запрошено: " +
+                string.Join(", ", fake.RequestedUris));
+        }
+
+        [TestMethod]
+        public async Task Engine_CatalogPageLimitStillAppliesWithPartialResults()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<article data-station-name='Main'>" +
+                "<audio src='https://cdn.test/main.mp3'></audio></article>" +
+                "<a href='/radio/a'>A</a><a href='/radio/b'>B</a><a href='/radio/c'>C</a>" +
+                "</body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/a"), "text/html",
+                "<html><body><article data-station-name='A'>" +
+                "<audio src='https://cdn.test/a.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/b"), "text/html",
+                "<html><body><article data-station-name='B'>" +
+                "<audio src='https://cdn.test/b.mp3'></audio></article></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/c"), "text/html",
+                "<html><body><article data-station-name='C'>" +
+                "<audio src='https://cdn.test/c.mp3'></audio></article></body></html>");
+
+            var options = new DiscoveryOptions { MaxCatalogPages = 1 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Стартовая станция и только первая страница в пределах лимита.");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит обхода каталога")),
+                "Лимит страниц каталога должен фиксироваться предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/radio/b", StringComparison.Ordinal)),
+                "Страницы за пределами лимита не запрашиваются.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri.EndsWith("/radio/c", StringComparison.Ordinal)));
+        }
+
+        [TestMethod]
+        public async Task Engine_StationPageWithStreamAndLinksContinuesCrawl()
+        {
+            var root = new Uri("https://catalog.test/");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Catalog</title></head><body>" +
+                "<a href='/radio/a'>A</a></body></html>");
+            // Страница A содержит и поток, и ссылку на следующую станцию:
+            // поведение определено — и поток сохраняется, и ссылка продолжает обход.
+            fake.Add(new Uri("https://catalog.test/radio/a"), "text/html",
+                "<html><body><article data-station-name='A'>" +
+                "<audio src='https://cdn.test/a.mp3'></audio></article>" +
+                "<a href='/radio/b'>B</a></body></html>");
+            fake.Add(new Uri("https://catalog.test/radio/b"), "text/html",
+                "<html><body><article data-station-name='B'>" +
+                "<audio src='https://cdn.test/b.mp3'></audio></article></body></html>");
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(2, result.Session.Candidates.Count,
+                "Найдены обе станции: поток страницы A сохранён, ссылка с A продолжила обход.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri =>
+                    uri == "https://catalog.test/radio/b"),
+                "Страница B должна быть запрошена со страницы A, содержащей поток.");
+        }
     }
 }

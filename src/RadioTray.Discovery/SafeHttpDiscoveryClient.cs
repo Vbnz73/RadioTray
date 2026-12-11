@@ -96,7 +96,11 @@ namespace RadioTray.Discovery
                                 ? string.Empty
                                 : response.Content.Headers.ContentType.MediaType ?? string.Empty;
 
-                            return new DiscoveryHttpDocument(current, contentType, output.ToArray());
+                            // redirect — число выполненных переходов редиректов этого вызова GetAsync.
+                            return new DiscoveryHttpDocument(current, contentType, output.ToArray())
+                            {
+                                RedirectCount = redirect
+                            };
                         }
                     }
                 }
