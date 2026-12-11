@@ -24,6 +24,9 @@ namespace RadioTray.Application
         public IList<Site> GetSites() => _repository.GetSites();
         public void SaveSite(Site site) => _repository.SaveSite(site);
         public void DeleteSite(Guid siteId) => _repository.DeleteSite(siteId);
+        public void SetSiteFavorite(Guid profileId, Guid siteId, bool isFavorite) => _repository.SetSiteFavorite(profileId, siteId, isFavorite);
+        public bool IsSiteFavorite(Guid profileId, Guid siteId) => _repository.IsSiteFavorite(profileId, siteId);
+        public IList<Site> GetFavoriteSites(Guid profileId) => _repository.GetFavoriteSites(profileId);
         public IList<StreamEndpoint> GetFavoriteStreams(Guid profileId) => _repository.GetFavoriteStreams(profileId);
         public void SetStreamFavorite(Guid profileId, Guid streamId, bool isFavorite) =>
             _repository.SetStreamFavorite(profileId, streamId, isFavorite);
@@ -206,6 +209,38 @@ namespace RadioTray.Application
             if (addToFavorites)
                 _repository.SetFavorite(profileId, station.Id, true);
 
+            return station;
+        }
+
+        /// <summary>Сохраняет адрес аудиопотока в библиотеке и добавляет поток в избранное.</summary>
+        public Station SaveManualStream(Guid profileId, string streamUrl, string stationName)
+        {
+            if (!Uri.TryCreate(streamUrl?.Trim(), UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                throw new ArgumentException("Укажите корректный адрес потока HTTP или HTTPS.", nameof(streamUrl));
+            if (!_repository.GetProfiles().Any(profile => profile.Id == profileId))
+                throw new InvalidOperationException("Профиль слушателя не найден.");
+            var url = uri.AbsoluteUri;
+            var station = _repository.FindStationByStreamUrl(url);
+            if (station == null)
+            {
+                if (string.IsNullOrWhiteSpace(stationName))
+                    throw new ArgumentException("Укажите название станции.", nameof(stationName));
+                station = new Station { Name = stationName.Trim(), WebsiteUrl = uri.GetLeftPart(UriPartial.Authority) };
+            }
+            var stream = station.Streams.FirstOrDefault(item => string.Equals(item.Url, url, StringComparison.OrdinalIgnoreCase));
+            if (stream == null)
+            {
+                stream = new StreamEndpoint
+                {
+                    Url = url, DisplayName = string.IsNullOrWhiteSpace(stationName) ? station.Name : stationName.Trim(),
+                    Role = station.Streams.Count == 0 ? StreamRole.Primary : StreamRole.Alternate,
+                    Format = StreamFormat.Unknown
+                };
+                station.AddStream(stream);
+                _repository.SaveStation(station);
+            }
+            _repository.SetStreamFavorite(profileId, stream.Id, true);
             return station;
         }
 

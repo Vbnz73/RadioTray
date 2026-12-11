@@ -112,7 +112,7 @@ namespace RadioTray.Prototype
                 return;
 
             var profile = _libraryService.GetOrCreateDefaultProfile();
-            var window = new FavoritesWindow(_libraryService, profile.Id, PlayStreamFromWindow) { Owner = this };
+            var window = new FavoritesWindow(_libraryService, profile.Id, PlayStreamFromWindow, _discoveryService) { Owner = this };
             window.Show();
         }
 
@@ -243,6 +243,21 @@ namespace RadioTray.Prototype
             };
             _trayIcon.DoubleClick += (s, e) => ShowMainWindow();
             WriteLog("Значок системного трея создан.");
+        }
+
+        private void AddCurrentStreamToFavorites_Click(object sender, RoutedEventArgs e)
+        {
+            if (_libraryService == null) { MessageBox.Show("\u0411\u0438\u0431\u043b\u0438\u043e\u0442\u0435\u043a\u0430 \u0435\u0449\u0451 \u043d\u0435 \u0433\u043e\u0442\u043e\u0432\u0430.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            var dialog = new ManualStreamDialog(StreamUrlTextBox.Text) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                var profile = _libraryService.GetOrCreateDefaultProfile();
+                var station = _libraryService.SaveManualStream(profile.Id, dialog.StreamUrl, dialog.StationName);
+                SetStatus("\u041f\u043e\u0442\u043e\u043a \u0441\u0442\u0430\u043d\u0446\u0438\u0438 \u00ab" + station.Name + "\u00bb \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u043c.");
+                WriteLog("\u041f\u043e\u0442\u043e\u043a \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435: " + dialog.StreamUrl);
+            }
+            catch (Exception ex) { MessageBox.Show("\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043f\u043e\u0442\u043e\u043a.\n\n" + ex.Message, "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error); }
         }
 
         private void PlayButton_Click(object sender, RoutedEventArgs e)

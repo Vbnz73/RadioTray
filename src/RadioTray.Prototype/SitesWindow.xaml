@@ -29,7 +29,7 @@
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                       Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
                       RowBackground="{DynamicResource SurfaceBackground}"
-                      AlternatingRowBackground="{DynamicResource GridAlternate}">
+                      AlternatingRowBackground="{DynamicResource GridAlternate}" PreviewMouseRightButtonDown="SitesGrid_PreviewMouseRightButtonDown">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Сайт" Binding="{Binding Name}" Width="180"/>
                     <DataGridTextColumn Header="Адрес" Binding="{Binding CanonicalUrl}" Width="*"/>

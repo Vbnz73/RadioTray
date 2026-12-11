@@ -15,6 +15,13 @@ namespace RadioTray.Discovery
         public Uri FinalUri { get; }
         public string ContentType { get; }
         public byte[] Content { get; }
+
+        /// <summary>
+        /// Число переходов редиректов, выполненных HTTP-клиентом внутри этого вызова GetAsync
+        /// (0 — адрес открыт напрямую). Учитывается в общем бюджете запросов.
+        /// </summary>
+        public int RedirectCount { get; set; }
+
         public string GetText() => System.Text.Encoding.UTF8.GetString(Content);
     }
 }

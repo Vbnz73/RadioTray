@@ -21,6 +21,9 @@ namespace RadioTray.Persistence
 
             if (version < 2)
                 ApplyMigration(connection, 2, "RadioTray.Persistence.Migrations.002_Sites_And_StreamFavorites.sql");
+
+            if (version < 3)
+                ApplyMigration(connection, 3, "RadioTray.Persistence.Migrations.003_SiteFavorites.sql");
         }
 
         private static int ReadSchemaVersion(SqliteConnection connection)

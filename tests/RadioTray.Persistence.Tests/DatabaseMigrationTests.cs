@@ -20,10 +20,10 @@ namespace RadioTray.Persistence.Tests
                 using (var command = connection.CreateCommand())
                 {
                     command.CommandText = "PRAGMA user_version;";
-                    Assert.AreEqual(2L, Convert.ToInt64(command.ExecuteScalar()));
+                    Assert.AreEqual(3L, Convert.ToInt64(command.ExecuteScalar()));
 
                     command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';";
-                    Assert.AreEqual(16L, Convert.ToInt64(command.ExecuteScalar()));
+                    Assert.AreEqual(17L, Convert.ToInt64(command.ExecuteScalar()));
 
                     command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sites', 'site_stations', 'stream_genres', 'profile_stream_favorites');";
                     Assert.AreEqual(4L, Convert.ToInt64(command.ExecuteScalar()));

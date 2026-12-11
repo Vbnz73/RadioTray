@@ -10,7 +10,7 @@ namespace RadioTray.Persistence
     /// </summary>
     public sealed class RadioTrayDatabase
     {
-        public const int CurrentSchemaVersion = 2;
+        public const int CurrentSchemaVersion = 3;
 
         private readonly string _databasePath;
 

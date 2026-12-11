@@ -55,7 +55,7 @@
                               CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
-                              SelectionChanged="CandidatesGrid_SelectionChanged">
+                              SelectionChanged="CandidatesGrid_SelectionChanged" PreviewMouseRightButtonDown="CandidatesGrid_PreviewMouseRightButtonDown">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Станция / канал" Binding="{Binding Name}" Width="*"/>
                             <DataGridTextColumn Header="Жанр" Binding="{Binding GenresText}" Width="100"/>
@@ -72,7 +72,7 @@
                               CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
-                              MouseDoubleClick="StreamsGrid_MouseDoubleClick"
+                              MouseDoubleClick="StreamsGrid_MouseDoubleClick" PreviewMouseRightButtonDown="StreamsGrid_PreviewMouseRightButtonDown"
                               ToolTip="Дважды щёлкните по потоку, чтобы начать воспроизведение">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Название потока" Binding="{Binding Name}" Width="190"/>

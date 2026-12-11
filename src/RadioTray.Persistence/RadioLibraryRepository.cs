@@ -212,27 +212,21 @@ ON CONFLICT(station_id, page_url) DO NOTHING;";
         }
 
         // Совместимость со старым UI: избранным становится предпочтительный или первый поток станции.
+        /// <summary>????????? ??????? ???????? ?? ?? ???????.</summary>
         public void SetFavorite(Guid profileId, Guid stationId, bool isFavorite)
         {
-            Guid? streamId = null;
             using (var connection = _database.OpenConnection())
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = "SELECT preferred_stream_id FROM profile_station_preferences WHERE profile_id = $profile AND station_id = $station;";
+                command.CommandText = @"
+INSERT INTO profile_station_preferences(profile_id, station_id, is_favorite)
+VALUES ($profile, $station, $favorite)
+ON CONFLICT(profile_id, station_id) DO UPDATE SET is_favorite = excluded.is_favorite;";
                 Add(command, "$profile", Id(profileId));
                 Add(command, "$station", Id(stationId));
-                var value = command.ExecuteScalar();
-                if (value != null && value != DBNull.Value) streamId = Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!);
-                if (!streamId.HasValue)
-                {
-                    command.Parameters.Clear();
-                    command.CommandText = "SELECT id FROM streams WHERE station_id = $station ORDER BY role, rowid LIMIT 1;";
-                    Add(command, "$station", Id(stationId));
-                    value = command.ExecuteScalar();
-                    if (value != null && value != DBNull.Value) streamId = Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!);
-                }
+                Add(command, "$favorite", isFavorite ? 1 : 0);
+                command.ExecuteNonQuery();
             }
-            if (streamId.HasValue) SetStreamFavorite(profileId, streamId.Value, isFavorite);
         }
 
         public void SetStreamFavorite(Guid profileId, Guid streamId, bool isFavorite)
@@ -288,6 +282,49 @@ ON CONFLICT(canonical_url) DO UPDATE SET name = excluded.name;";
                 Add(command, "$created", Utc(site.CreatedAtUtc));
                 command.ExecuteNonQuery();
             }
+        }
+
+        public void SetSiteFavorite(Guid profileId, Guid siteId, bool isFavorite)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = isFavorite
+                    ? "INSERT OR IGNORE INTO profile_site_favorites(profile_id, site_id, added_at_utc, sort_order) VALUES ($profile, $site, $added, COALESCE((SELECT MAX(sort_order) + 1 FROM profile_site_favorites WHERE profile_id = $profile), 0));"
+                    : "DELETE FROM profile_site_favorites WHERE profile_id = $profile AND site_id = $site;";
+                Add(command, "$profile", Id(profileId));
+                Add(command, "$site", SiteId(siteId));
+                if (isFavorite) Add(command, "$added", Utc(DateTime.UtcNow));
+                command.ExecuteNonQuery();
+            }
+        }
+
+        public bool IsSiteFavorite(Guid profileId, Guid siteId)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT EXISTS(SELECT 1 FROM profile_site_favorites WHERE profile_id = $profile AND site_id = $site);";
+                Add(command, "$profile", Id(profileId));
+                Add(command, "$site", SiteId(siteId));
+                return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
+            }
+        }
+
+        public IList<Site> GetFavoriteSites(Guid profileId)
+        {
+            var sites = new List<Site>();
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"SELECT s.id, s.name, s.canonical_url, s.created_at_utc
+FROM profile_site_favorites f JOIN sites s ON s.id = f.site_id
+WHERE f.profile_id = $profile ORDER BY f.sort_order, f.added_at_utc;";
+                Add(command, "$profile", Id(profileId));
+                using (var reader = command.ExecuteReader())
+                    while (reader.Read()) sites.Add(new Site { Id = Guid.Parse(reader.GetString(0)), Name = reader.GetString(1), CanonicalUrl = reader.GetString(2), CreatedAtUtc = ParseUtc(reader.GetString(3)) });
+            }
+            return sites;
         }
 
         public void DeleteSite(Guid siteId)
@@ -528,7 +565,7 @@ FROM stations AS s
 LEFT JOIN profile_station_preferences AS p
     ON p.station_id = s.id AND p.profile_id = $profile
 WHERE ($includeHidden = 1 OR p.is_hidden IS NULL OR p.is_hidden = 0)
-  AND ($favoritesOnly = 0 OR p.is_favorite = 1 OR EXISTS (SELECT 1 FROM streams st JOIN profile_stream_favorites f ON f.stream_id = st.id WHERE st.station_id = s.id AND f.profile_id = $profile))
+  AND ($favoritesOnly = 0 OR p.is_favorite = 1 )
 ORDER BY s.name COLLATE NOCASE;";
                     Add(command, "$profile", profileId.HasValue ? Id(profileId.Value) : null);
                     Add(command, "$favoritesOnly", favoritesOnly ? 1 : 0);

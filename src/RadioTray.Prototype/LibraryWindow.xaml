@@ -51,7 +51,7 @@
                 <TextBox x:Name="SearchTextBox" Grid.Column="0" Height="34" Padding="9,7"
                          VerticalContentAlignment="Center" BorderBrush="{DynamicResource BorderDefault}"
                          ToolTip="Поиск по названию станции" TextChanged="SearchTextBox_TextChanged"/>
-                <ComboBox x:Name="GenreFilterComboBox" Grid.Column="1" Margin="10,0,0,0"
+                <ComboBox x:Name="GenreFilterComboBox" Grid.Column="1" DisplayMemberPath="Name" Margin="10,0,0,0"
                           SelectionChanged="GenreFilterComboBox_SelectionChanged"/>
                 <CheckBox x:Name="FavoritesOnlyCheckBox" Grid.Column="2" Content="Избранное"
                           VerticalAlignment="Center" Margin="14,0,0,0"

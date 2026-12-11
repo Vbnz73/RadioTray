@@ -31,8 +31,33 @@ namespace RadioTray.Prototype
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             InitializeComponent();
+            ConfigureFavoriteContextMenus();
             if (!string.IsNullOrWhiteSpace(initialPageUrl)) PageUrlTextBox.Text = initialPageUrl;
             GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
+        }
+
+        private void ConfigureFavoriteContextMenus()
+        {
+            var stationMenu = new ContextMenu();
+            var addStation = new MenuItem { Header = "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0441\u0442\u0430\u043d\u0446\u0438\u044e \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435" };
+            addStation.Click += (sender, args) => SaveSelectedCandidate(false, true);
+            stationMenu.Items.Add(addStation); CandidatesGrid.ContextMenu = stationMenu;
+            var streamMenu = new ContextMenu();
+            var addStream = new MenuItem { Header = "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u043f\u043e\u0442\u043e\u043a \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435" };
+            addStream.Click += (sender, args) => SaveSelectedCandidate(true);
+            streamMenu.Items.Add(addStream); StreamsGrid.ContextMenu = streamMenu;
+        }
+
+        private void CandidatesGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(CandidatesGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row != null) CandidatesGrid.SelectedItem = row.Item;
+        }
+
+        private void StreamsGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(StreamsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row != null) StreamsGrid.SelectedItem = row.Item;
         }
 
         private async void FindButton_Click(object sender, RoutedEventArgs e)
@@ -64,6 +89,19 @@ namespace RadioTray.Prototype
                     StatusTextBlock.Text = "Поиск отменён.";
                     return;
                 }
+                // ?????????? ?????? ??????????? ? ?????????? ?????????????. ????????? ?????
+                // ????????? ???????????? ????????, ?? ???????? ????? ??????? ? ???????.
+                var savedCount = await Task.Run(() =>
+                {
+                    var count = 0;
+                    foreach (var candidate in result.Session.Candidates)
+                    {
+                        try { _libraryService.AddDiscoveredCandidate(_profileId, candidate, false); count++; }
+                        catch (Exception saveError) { System.Diagnostics.Debug.WriteLine("?? ??????? ????????? ????????? ??????: " + saveError); }
+                    }
+                    return count;
+                });
+
                 var rows = result.Session.Candidates
                     .Select(candidate => new CandidateListItem(candidate))
                     .ToList();
@@ -172,7 +210,7 @@ namespace RadioTray.Prototype
             SaveSelectedCandidate(true);
         }
 
-        private void SaveSelectedCandidate(bool favorite)
+        private void SaveSelectedCandidate(bool favorite, bool favoriteStation = false)
         {
             var candidate = (CandidatesGrid.SelectedItem as CandidateListItem)?.Candidate;
             if (candidate == null)
@@ -195,20 +233,21 @@ namespace RadioTray.Prototype
 
                 // Сохраняем найденную станцию и её потоки. В избранное добавляем только выбранный поток.
                 var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, false);
+                if (favoriteStation) _libraryService.SetFavorite(_profileId, station.Id, true);
                 if (favorite && selectedStream != null)
                 {
-                    var savedStream = station.Streams.FirstOrDefault(item =>
-                        string.Equals(item.Url, selectedStream.Url, StringComparison.Ordinal));
-                    if (savedStream == null)
-                        throw new InvalidOperationException("Выбранный поток не найден в сохранённой станции.");
+                    var savedStream = station.Streams.FirstOrDefault(item => string.Equals(item.Url, selectedStream.Url, StringComparison.Ordinal));
+                    if (savedStream == null) throw new InvalidOperationException("\u0412\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0439 \u043f\u043e\u0442\u043e\u043a \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d \u0432 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u043e\u0439 \u0441\u0442\u0430\u043d\u0446\u0438\u0438.");
                     _libraryService.SetStreamFavorite(_profileId, savedStream.Id, true);
                 }
                 var savedGenre = GenreComboBox.Text;
                 GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
                 GenreComboBox.Text = savedGenre;
-                StatusTextBlock.Text = favorite
-                    ? "Станция «" + station.Name + "» добавлена в библиотеку и избранное."
-                    : "Станция «" + station.Name + "» добавлена в библиотеку.";
+                StatusTextBlock.Text = favoriteStation
+                    ? "\u0421\u0442\u0430\u043d\u0446\u0438\u044f \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u0441\u0442\u0430\u043d\u0446\u0438\u0438."
+                    : favorite
+                        ? "\u041f\u043e\u0442\u043e\u043a \u0441\u0442\u0430\u043d\u0446\u0438\u0438 \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u043f\u043e\u0442\u043e\u043a\u0438."
+                        : "\u0421\u0442\u0430\u043d\u0446\u0438\u044f \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 \u0431\u0438\u0431\u043b\u0438\u043e\u0442\u0435\u043a\u0443.";
                 InfoTextBlock.Text = "Можно продолжить поиск или закрыть это окно.";
             }
             catch (Exception ex)

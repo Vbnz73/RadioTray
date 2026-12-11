@@ -13,13 +13,17 @@ namespace RadioTray.Prototype
         private readonly RadioLibraryService _service;
         private readonly Guid _profileId;
         private readonly Action<string> _playStream;
+        private readonly StationDiscoveryService _discoveryService;
         private List<FavoriteRow> _allRows = new List<FavoriteRow>();
+        private List<StationFavoriteRow> _stationRows = new List<StationFavoriteRow>();
+        private List<SiteFavoriteRow> _siteRows = new List<SiteFavoriteRow>();
 
-        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<string> playStream)
+        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<string> playStream, StationDiscoveryService discoveryService)
         {
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
+            _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
             InitializeComponent();
             LoadFavorites();
         }
@@ -40,6 +44,11 @@ namespace RadioTray.Prototype
                 ContentTypeText = ContentTypeName(stream.ContentType),
                 BitrateText = stream.BitrateKbps.HasValue ? stream.BitrateKbps.Value + " кбит/с" : "—"
             }).ToList();
+            _stationRows = _service.GetFavoriteStations(_profileId).Select(station => new StationFavoriteRow
+            {
+                Station = station, Name = station.Name, WebsiteUrl = station.WebsiteUrl ?? string.Empty, StreamCount = station.Streams.Count
+            }).ToList();
+            _siteRows = _service.GetFavoriteSites(_profileId).Select(site => new SiteFavoriteRow { Site = site, Name = site.Name, CanonicalUrl = site.CanonicalUrl }).ToList();
             ApplyFilter();
         }
 
@@ -100,6 +109,41 @@ namespace RadioTray.Prototype
             LoadFavorites();
         }
 
+        private StationFavoriteRow SelectedStation => FavoriteStationsGrid.SelectedItem as StationFavoriteRow;
+        private SiteFavoriteRow SelectedSite => FavoriteSitesGrid.SelectedItem as SiteFavoriteRow;
+
+        private void PlayStationButton_Click(object sender, RoutedEventArgs e)
+        {
+            var stream = SelectedStation?.Station.Streams.FirstOrDefault();
+            if (stream == null) { MessageBox.Show("? ??????? ???? ??? ??????????? ???????.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            _playStream(stream.Url);
+        }
+
+        private void FavoriteStationsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => PlayStationButton_Click(sender, e);
+
+        private void RemoveStationButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (SelectedStation == null) return;
+            _service.SetFavorite(_profileId, SelectedStation.Station.Id, false);
+            LoadFavorites();
+        }
+
+        private void FindSiteButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (SelectedSite == null) { MessageBox.Show("???????? ????.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            var window = new DiscoveryWindow(_discoveryService, _service, _profileId, _playStream, SelectedSite.CanonicalUrl) { Owner = this };
+            window.Show();
+        }
+
+        private void FavoriteSitesGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => FindSiteButton_Click(sender, e);
+
+        private void RemoveSiteButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (SelectedSite == null) return;
+            _service.SetSiteFavorite(_profileId, SelectedSite.Site.Id, false);
+            LoadFavorites();
+        }
+
         private sealed class FavoriteRow
         {
             public StreamEndpoint Stream { get; set; }
@@ -107,6 +151,21 @@ namespace RadioTray.Prototype
             public string StationName { get; set; }
             public string ContentTypeText { get; set; }
             public string BitrateText { get; set; }
+        }
+
+        private sealed class StationFavoriteRow
+        {
+            public Station Station { get; set; }
+            public string Name { get; set; }
+            public string WebsiteUrl { get; set; }
+            public int StreamCount { get; set; }
+        }
+
+        private sealed class SiteFavoriteRow
+        {
+            public Site Site { get; set; }
+            public string Name { get; set; }
+            public string CanonicalUrl { get; set; }
         }
     }
 }

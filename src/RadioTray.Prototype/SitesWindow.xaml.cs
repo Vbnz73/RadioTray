@@ -21,6 +21,16 @@ namespace RadioTray.Prototype
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             InitializeComponent();
+            var menu = new System.Windows.Controls.ContextMenu();
+            var favoriteItem = new System.Windows.Controls.MenuItem { Header = "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0441\u0430\u0439\u0442 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435" };
+            favoriteItem.Click += (sender, args) => ToggleSiteFavorite();
+            menu.Items.Add(favoriteItem); SitesGrid.ContextMenu = menu;
+            SitesGrid.ContextMenuOpening += (sender, args) =>
+            {
+                favoriteItem.Header = SelectedSite != null && SelectedSite.IsFavorite
+                    ? "\u0423\u0431\u0440\u0430\u0442\u044c \u0441\u0430\u0439\u0442 \u0438\u0437 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0433\u043e"
+                    : "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0441\u0430\u0439\u0442 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435";
+            };
             RefreshSites();
         }
 
@@ -34,6 +44,8 @@ namespace RadioTray.Prototype
                 Site = site,
                 Name = site.Name,
                 CanonicalUrl = site.CanonicalUrl,
+                IsFavorite = _libraryService.IsSiteFavorite(_profileId, site.Id),
+                FavoriteMark = _libraryService.IsSiteFavorite(_profileId, site.Id) ? "?" : string.Empty,
                 StationCount = stations.Count(station =>
                     station.Sources.Any(source => Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var page) &&
                         Uri.TryCreate(site.CanonicalUrl, UriKind.Absolute, out var root) &&
@@ -44,6 +56,20 @@ namespace RadioTray.Prototype
             }).ToList();
             SitesGrid.ItemsSource = rows;
             InfoText.Text = "Сайтов: " + rows.Count;
+        }
+
+        private void SitesGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = System.Windows.Controls.ItemsControl.ContainerFromElement(SitesGrid, e.OriginalSource as System.Windows.DependencyObject) as System.Windows.Controls.DataGridRow;
+            if (row != null) SitesGrid.SelectedItem = row.Item;
+        }
+
+        private void ToggleSiteFavorite()
+        {
+            var selected = SelectedSite;
+            if (selected == null) return;
+            _libraryService.SetSiteFavorite(_profileId, selected.Site.Id, !selected.IsFavorite);
+            RefreshSites();
         }
 
         private void AddSiteButton_Click(object sender, RoutedEventArgs e)
@@ -115,6 +141,8 @@ namespace RadioTray.Prototype
             public Site Site { get; set; }
             public string Name { get; set; }
             public string CanonicalUrl { get; set; }
+            public bool IsFavorite { get; set; }
+            public string FavoriteMark { get; set; }
             public int StationCount { get; set; }
         }
     }
