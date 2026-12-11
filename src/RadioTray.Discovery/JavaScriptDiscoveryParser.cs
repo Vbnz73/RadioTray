@@ -13,8 +13,9 @@ namespace RadioTray.Discovery
     /// </summary>
     public sealed class JavaScriptDiscoveryParser
     {
+        // Абсолютные и protocol-relative адреса (//cdn.example/live.m3u8), включая экранированный вид.
         private static readonly Regex UrlAssignmentRegex = new Regex(
-            @"(?is)(?<key>[A-Za-z_$][\w$]*)\s*[:=]\s*[""'](?<url>https?:\\?/\\?/[^""'\s<>]+)[""']",
+            @"(?is)(?<key>[A-Za-z_$][\w$]*)\s*[:=]\s*[""'](?<url>(?:https?:)?\\?/\\?/[^""'\s<>]+)[""']",
             RegexOptions.Compiled);
 
         private static readonly Regex TritonStationRegex = new Regex(
