@@ -31,6 +31,7 @@
                       RowBackground="{DynamicResource SurfaceBackground}"
                       AlternatingRowBackground="{DynamicResource GridAlternate}" PreviewMouseRightButtonDown="SitesGrid_PreviewMouseRightButtonDown">
                 <DataGrid.Columns>
+                    <DataGridTextColumn Header="★" Binding="{Binding FavoriteMark}" Width="45"/>
                     <DataGridTextColumn Header="Сайт" Binding="{Binding Name}" Width="180"/>
                     <DataGridTextColumn Header="Адрес" Binding="{Binding CanonicalUrl}" Width="*"/>
                     <DataGridTextColumn Header="Станций в библиотеке" Binding="{Binding StationCount}" Width="150"/>
@@ -42,6 +43,7 @@
                        Foreground="{DynamicResource TextMuted}"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Добавить сайт" Click="AddSiteButton_Click"/>
+                <Button Content="Добавить в избранное" Click="AddSiteFavoriteButton_Click"/>
                 <Button Content="Удалить" Click="DeleteSiteButton_Click"/>
                 <Button Content="Найти станции" Click="FindStationsButton_Click" Margin="0"
                         Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>

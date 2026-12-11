@@ -76,7 +76,7 @@
                               IsReadOnly="True" CanUserAddRows="False" SelectionMode="Single"
                               SelectionUnit="FullRow" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0" RowBackground="{DynamicResource SurfaceBackground}"
-                              AlternatingRowBackground="{DynamicResource GridAlternate}" SelectionChanged="StationsGrid_SelectionChanged">
+                              AlternatingRowBackground="{DynamicResource GridAlternate}" SelectionChanged="StationsGrid_SelectionChanged" PreviewMouseRightButtonDown="StationsGrid_PreviewMouseRightButtonDown">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Станция" Binding="{Binding Name}" Width="2*"/>
                             <DataGridTextColumn Header="Жанры" Binding="{Binding GenresText}" Width="1.5*"/>
@@ -93,7 +93,7 @@
                               CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
-                              MouseDoubleClick="StreamsGrid_MouseDoubleClick"
+                              MouseDoubleClick="StreamsGrid_MouseDoubleClick" PreviewMouseRightButtonDown="StreamsGrid_PreviewMouseRightButtonDown"
                               ToolTip="Дважды щёлкните по потоку, чтобы начать воспроизведение">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Формат" Binding="{Binding FormatText}" Width="80"/>
@@ -124,7 +124,7 @@
                     <ComboBoxItem Content="5"/>
                 </ComboBox>
                 <Button Content="Оценить" Click="RatingButton_Click"/>
-                <Button x:Name="HiddenButton" Content="Скрыть" Click="HiddenButton_Click" Margin="0"/>
+                <Button x:Name="DeleteButton" Content="Удалить" Click="DeleteButton_Click" Margin="0"/>
             </StackPanel>
         </DockPanel>
     </Grid>

@@ -777,8 +777,8 @@ namespace RadioTray.Discovery.Tests
             fake.Add(api, final, "application/json",
                 "{\"stream\":\"https://cdn.test/live.mp3\"}", 3);
 
-            // 1: стартовая; 2: api (первый ход); 3-5: три same-origin hop-перехода.
-            var options = new DiscoveryOptions { MaxRequests = 6 };
+            // 1: стартовая; 2: api; 3-5: три same-origin hop-перехода; 6: robots.txt; 7: sitemap.xml.
+            var options = new DiscoveryOptions { MaxRequests = 7 };
             var result = await new RadioDiscoveryEngine(fake, options)
                 .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
 

@@ -24,6 +24,7 @@ namespace RadioTray.Application
         public IList<Site> GetSites() => _repository.GetSites();
         public void SaveSite(Site site) => _repository.SaveSite(site);
         public void DeleteSite(Guid siteId) => _repository.DeleteSite(siteId);
+        public void DeleteStation(Guid stationId) => _repository.DeleteStation(stationId);
         public void SetSiteFavorite(Guid profileId, Guid siteId, bool isFavorite) => _repository.SetSiteFavorite(profileId, siteId, isFavorite);
         public bool IsSiteFavorite(Guid profileId, Guid siteId) => _repository.IsSiteFavorite(profileId, siteId);
         public IList<Site> GetFavoriteSites(Guid profileId) => _repository.GetFavoriteSites(profileId);

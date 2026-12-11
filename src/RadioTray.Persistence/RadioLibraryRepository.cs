@@ -359,6 +359,36 @@ WHERE f.profile_id = $profile ORDER BY f.sort_order, f.added_at_utc;";
             }
         }
 
+        public void DeleteStation(Guid stationId)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var transaction = connection.BeginTransaction())
+            {
+                try
+                {
+                    using (var command = connection.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = "UPDATE profile_station_preferences SET preferred_stream_id = NULL WHERE station_id = $station;";
+                        Add(command, "$station", Id(stationId));
+                        command.ExecuteNonQuery();
+                    }
+                    using (var command = connection.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = "DELETE FROM stations WHERE id = $station;";
+                        Add(command, "$station", Id(stationId));
+                        command.ExecuteNonQuery();
+                    }
+                    transaction.Commit();
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            }
+        }
         public IList<Site> GetSites()
         {
             var sites = new List<Site>();

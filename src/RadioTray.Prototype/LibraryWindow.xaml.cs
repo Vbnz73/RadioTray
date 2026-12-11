@@ -19,6 +19,7 @@ namespace RadioTray.Prototype
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             InitializeComponent();
+            ConfigureContextMenus();
             LoadProfilesAndGenres();
             if (favoritesOnly)
             {
@@ -50,7 +51,7 @@ namespace RadioTray.Prototype
             filters.AddRange(genres.Select(genre => new GenreFilterItem(genre.Id, genre.Name)));
             GenreFilterComboBox.ItemsSource = filters;
             GenreFilterComboBox.SelectedItem = filters.FirstOrDefault(item => item.Id == currentFilter?.Id) ?? filters[0];
-            var genreChoices = new[] { "???", "???", "????????", "????", "??????????? ??????", "?????", "???????", "???????????", "?????", "??????", "???-???", "????", "???????????? ??????", "??????", "???????" }
+            var genreChoices = new[] { "Поп", "Рок", "Альтернатива", "Метал", "Джаз", "Блюз", "Классика", "Электроника", "Танцевальная музыка", "Рэп / хип-хоп", "Регги", "Шансон", "Ретро", "Фолк", "Лаунж", "Разговорное радио", "Новости", "Юмор", "Спорт", "Детское радио", "Образование", "Религиозное", "Разная музыка" }
                 .Concat(genres.Select(genre => genre.Name)).Distinct(StringComparer.CurrentCultureIgnoreCase)
                 .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToList();
             GenreAssignComboBox.ItemsSource = genreChoices;
@@ -111,7 +112,8 @@ namespace RadioTray.Prototype
                 ? rows.FirstOrDefault(row => row.Station.Id == previouslySelectedId.Value)
                 : null;
             StationsGrid.SelectedItem = restoredSelection;
-            InfoTextBlock.Text = "Станций: " + rows.Count;
+            var allStations = _service.GetAllStations();
+            InfoTextBlock.Text = "В выборке: " + rows.Count + "; в библиотеке: " + allStations.Count + " станций, " + allStations.Sum(item => item.Streams.Count) + " потоков.";
             UpdateSelectionActions();
         }
 
@@ -121,14 +123,14 @@ namespace RadioTray.Prototype
             if (selected == null)
             {
                 FavoriteButton.Content = "В избранное";
-                HiddenButton.Content = "Скрыть";
+                DeleteButton.Content = "Удалить";
                 GenreAssignComboBox.Text = string.Empty;
                 RatingComboBox.SelectedIndex = 0;
                 return;
             }
 
             FavoriteButton.Content = selected.IsFavorite ? "Убрать из избранного" : "В избранное";
-            HiddenButton.Content = selected.IsHidden ? "Показать" : "Скрыть";
+            DeleteButton.Content = "Удалить";
             var profile = SelectedProfile;
             var preference = profile == null ? null : _service.GetStationPreference(profile.Id, selected.Station.Id);
             var genres = _service.GetGenres();
@@ -307,17 +309,71 @@ namespace RadioTray.Prototype
             RefreshStations();
         }
 
-        private void HiddenButton_Click(object sender, RoutedEventArgs e)
+        private void DeleteButton_Click(object sender, RoutedEventArgs e)
         {
-            var profile = SelectedProfile;
-            var station = SelectedStation;
-            if (profile == null || station == null)
-                return;
+            var selected = SelectedStation;
+            if (selected == null) return;
 
-            _service.SetHidden(profile.Id, station.Station.Id, !station.IsHidden);
-            RefreshStations();
+            var answer = MessageBox.Show(
+                "Удалить станцию «" + selected.Station.Name + "», все её потоки и записи избранного из всех профилей? Это действие нельзя отменить.",
+                "Подтверждение удаления", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) return;
+
+            try
+            {
+                _service.DeleteStation(selected.Station.Id);
+                RefreshStations();
+                InfoTextBlock.Text = "Станция и её потоки удалены из библиотеки.";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось удалить станцию:\n\n" + ex.Message,
+                    "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
+        private void ConfigureContextMenus()
+        {
+            var stationMenu = new ContextMenu();
+            var favoriteItem = new MenuItem();
+            favoriteItem.Click += (sender, args) => FavoriteButton_Click(sender, args);
+            var deleteItem = new MenuItem { Header = "Удалить станцию" };
+            deleteItem.Click += (sender, args) => DeleteButton_Click(sender, args);
+            stationMenu.Items.Add(favoriteItem);
+            stationMenu.Items.Add(deleteItem);
+            stationMenu.Opened += (sender, args) =>
+            {
+                var selected = SelectedStation;
+                favoriteItem.Header = selected?.IsFavorite == true
+                    ? "Убрать станцию из избранного"
+                    : "Добавить станцию в избранное";
+                favoriteItem.IsEnabled = selected != null;
+                deleteItem.IsEnabled = selected != null;
+            };
+            StationsGrid.ContextMenu = stationMenu;
+
+            var streamMenu = new ContextMenu();
+            var playItem = new MenuItem { Header = "Слушать поток" };
+            playItem.Click += (sender, args) =>
+            {
+                var stream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+                if (stream != null) _playStream(stream.Url);
+            };
+            streamMenu.Items.Add(playItem);
+            StreamsGrid.ContextMenu = streamMenu;
+        }
+
+        private void StationsGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(StationsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row != null) StationsGrid.SelectedItem = row.Item;
+        }
+
+        private void StreamsGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(StreamsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row != null) StreamsGrid.SelectedItem = row.Item;
+        }
         private sealed class GenreFilterItem
         {
             public GenreFilterItem(Guid? id, string name) { Id = id; Name = name; }

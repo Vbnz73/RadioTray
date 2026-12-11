@@ -124,6 +124,45 @@ namespace RadioTray.Application.Tests
         }
 
         [TestMethod]
+        public void SaveManualStreamAddsOneStationAndFavoritesTheStreamWithoutDuplicates()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                const string url = "https://manual.example.test/live.mp3";
+
+                var first = service.SaveManualStream(profile.Id, url, "Manual Radio");
+                var firstStream = first.Streams.Single();
+                var second = service.SaveManualStream(profile.Id, url, "Another label");
+
+                Assert.AreEqual(first.Id, second.Id);
+                Assert.AreEqual(1, service.GetAllStations().Count);
+                Assert.AreEqual(1, service.GetAllStations().Single().Streams.Count);
+                Assert.AreEqual(firstStream.Id, service.GetFavoriteStreams(profile.Id).Single().Id);
+            }
+        }
+
+        [TestMethod]
+        public void DeleteStationRemovesItsStreamsAndFavoritesSafely()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var station = service.AddDiscoveredCandidate(profile.Id,
+                    CreateCandidate("Delete Me FM", "https://delete.example.test/live.mp3"), true);
+                service.SetStreamFavorite(profile.Id, station.Streams.Single().Id, true);
+                service.DeleteStation(station.Id);
+
+                Assert.AreEqual(0, service.GetAllStations().Count);
+                Assert.AreEqual(0, service.GetFavoriteStations(profile.Id).Count);
+                Assert.AreEqual(0, service.GetFavoriteStreams(profile.Id).Count);
+            }
+        }
+        [TestMethod]
         public void FavoritesAreIndependentBetweenProfiles()
         {
             using (var database = new TemporaryDatabase())

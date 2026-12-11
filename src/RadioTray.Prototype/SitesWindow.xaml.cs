@@ -45,7 +45,7 @@ namespace RadioTray.Prototype
                 Name = site.Name,
                 CanonicalUrl = site.CanonicalUrl,
                 IsFavorite = _libraryService.IsSiteFavorite(_profileId, site.Id),
-                FavoriteMark = _libraryService.IsSiteFavorite(_profileId, site.Id) ? "?" : string.Empty,
+                FavoriteMark = _libraryService.IsSiteFavorite(_profileId, site.Id) ? "★" : string.Empty,
                 StationCount = stations.Count(station =>
                     station.Sources.Any(source => Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var page) &&
                         Uri.TryCreate(site.CanonicalUrl, UriKind.Absolute, out var root) &&
@@ -64,6 +64,19 @@ namespace RadioTray.Prototype
             if (row != null) SitesGrid.SelectedItem = row.Item;
         }
 
+        private void AddSiteFavoriteButton_Click(object sender, RoutedEventArgs e)
+        {
+            var selected = SelectedSite;
+            if (selected == null)
+            {
+                MessageBox.Show("Сначала выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            _libraryService.SetSiteFavorite(_profileId, selected.Site.Id, true);
+            RefreshSites();
+            InfoText.Text = "Сайт добавлен в избранное.";
+        }
+        private void ToggleFavoriteButton_Click(object sender, RoutedEventArgs e) => ToggleSiteFavorite();
         private void ToggleSiteFavorite()
         {
             var selected = SelectedSite;

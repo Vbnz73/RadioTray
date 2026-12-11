@@ -89,15 +89,15 @@ namespace RadioTray.Prototype
                     StatusTextBlock.Text = "Поиск отменён.";
                     return;
                 }
-                // ?????????? ?????? ??????????? ? ?????????? ?????????????. ????????? ?????
-                // ????????? ???????????? ????????, ?? ???????? ????? ??????? ? ???????.
+                // Сохраняем найденные станции в библиотеку автоматически, но не добавляем их в избранное.
+                // Пользователь сам выбирает, какие станции и потоки ему нужны в избранном.
                 var savedCount = await Task.Run(() =>
                 {
                     var count = 0;
                     foreach (var candidate in result.Session.Candidates)
                     {
                         try { _libraryService.AddDiscoveredCandidate(_profileId, candidate, false); count++; }
-                        catch (Exception saveError) { System.Diagnostics.Debug.WriteLine("?? ??????? ????????? ????????? ??????: " + saveError); }
+                        catch (Exception saveError) { System.Diagnostics.Debug.WriteLine("Не удалось сохранить найденную станцию: " + saveError); }
                     }
                     return count;
                 });
@@ -205,6 +205,7 @@ namespace RadioTray.Prototype
             SaveSelectedCandidate(false);
         }
 
+        private void AddFavoriteStationButton_Click(object sender, RoutedEventArgs e) => SaveSelectedCandidate(false, true);
         private void AddFavoriteButton_Click(object sender, RoutedEventArgs e)
         {
             SaveSelectedCandidate(true);

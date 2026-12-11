@@ -76,6 +76,7 @@ namespace RadioTray.Prototype
             InfoText.Text = "Потоков: " + rows.Count + " (всего в избранном: " + _allRows.Count + ")";
         }
 
+        private void Window_Activated(object sender, EventArgs e) => LoadFavorites();
         private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
         private void PlayButton_Click(object sender, RoutedEventArgs e)
@@ -115,7 +116,7 @@ namespace RadioTray.Prototype
         private void PlayStationButton_Click(object sender, RoutedEventArgs e)
         {
             var stream = SelectedStation?.Station.Streams.FirstOrDefault();
-            if (stream == null) { MessageBox.Show("? ??????? ???? ??? ??????????? ???????.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            if (stream == null) { MessageBox.Show("У станции нет доступных потоков.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
             _playStream(stream.Url);
         }
 
@@ -130,7 +131,7 @@ namespace RadioTray.Prototype
 
         private void FindSiteButton_Click(object sender, RoutedEventArgs e)
         {
-            if (SelectedSite == null) { MessageBox.Show("???????? ????.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            if (SelectedSite == null) { MessageBox.Show("Выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
             var window = new DiscoveryWindow(_discoveryService, _service, _profileId, _playStream, SelectedSite.CanonicalUrl) { Owner = this };
             window.Show();
         }

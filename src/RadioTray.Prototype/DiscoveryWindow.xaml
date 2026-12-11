@@ -105,7 +105,8 @@
                 <Button Content="Слушать поток" Background="{DynamicResource Accent}" Foreground="White"
                         BorderThickness="0" Click="ListenButton_Click"/>
                 <Button Content="В библиотеку" Click="AddToLibraryButton_Click"/>
-                <Button Content="В избранное" Click="AddFavoriteButton_Click" Margin="0"/>
+                <Button Content="Станцию в избранное" Click="AddFavoriteStationButton_Click"/>
+                <Button Content="Поток в избранное" Click="AddFavoriteButton_Click" Margin="0"/>
             </StackPanel>
         </DockPanel>
     </Grid>
