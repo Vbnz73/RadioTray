@@ -58,7 +58,8 @@ namespace RadioTray.Discovery.Tests
             Uri uri,
             int maxBytes,
             CancellationToken cancellationToken,
-            Func<bool>? tryAcquireRequestSlot = null)
+            Func<bool>? tryAcquireRequestSlot = null,
+            Func<Uri, bool>? isHopAllowed = null)
         {
             RequestedUris.Add(uri.AbsoluteUri);
             OnRequest?.Invoke(uri);
@@ -76,12 +77,23 @@ namespace RadioTray.Discovery.Tests
                 throw new InvalidOperationException("Fixture not found: " + uri);
 
             // Имитация редиректов клиента: первый ход оплачен вызывающим кодом,
-            // каждый последующий hop должен получить слот бюджета до «выполнения».
+            // каждый последующий hop: сначала политика допустимости (ДО сетевого
+            // обращения — запрещённый hop не попадает в лог запросов), затем слот
+            // бюджета, затем факт «выполнения» hop-запроса.
             for (var hop = 1; hop <= document.RedirectCount; hop++)
             {
+                if (isHopAllowed != null && !isHopAllowed(document.FinalUri))
+                    throw new InvalidOperationException(
+                        "Политика безопасности: редирект на другой origin запрещён до сетевого обращения: " +
+                        document.FinalUri);
+
                 if (tryAcquireRequestSlot != null && !tryAcquireRequestSlot())
                     throw new InvalidOperationException(
                         "Достигнут лимит количества страниц и плейлистов для одного анализа.");
+
+                // Фактический сетевой hop: адрес фиксируется в логе запросов.
+                if (!RequestedUris.Contains(document.FinalUri.AbsoluteUri))
+                    RequestedUris.Add(document.FinalUri.AbsoluteUri);
             }
 
             return Task.FromResult(document);

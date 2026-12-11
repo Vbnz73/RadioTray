@@ -675,5 +675,258 @@ namespace RadioTray.Discovery.Tests
                 "Пропуск spread-вызова фиксируется предупреждением. Предупреждения: " +
                 string.Join(" | ", result.Warnings));
         }
+
+        // --- RT-DISCOVERY-001-R11: проверка redirect-hop до сетевого обращения ---
+
+        [TestMethod]
+        public async Task Engine_SameOriginApiRedirectIsAllowedAndLogged()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var final = new Uri("https://json.test/api/data2.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, final, "application/json",
+                "{\"stream\":\"https://cdn.test/live.mp3\"}", 1);
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Same-origin редирект разрешён: поток найден. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == api.AbsoluteUri));
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == final.AbsoluteUri),
+                "Разрешённый hop-запрос присутствует в фактическом списке запросов. Лог: " +
+                string.Join(", ", fake.RequestedUris));
+            Assert.IsFalse(result.Warnings.Any(warning => warning.Contains("редирект на другой origin")));
+        }
+
+        [TestMethod]
+        public async Task Engine_CrossOriginApiRedirectBlockedBeforeHttpRequest()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var evil = new Uri("https://evil.test/steal");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, evil, "application/json",
+                "{\"stream\":\"https://evil.test/live.mp3\"}", 1);
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(0, result.Session.Candidates.Count,
+                "Чужой origin не используется как результат.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == api.AbsoluteUri),
+                "Исходный запрос к API выполнен.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == evil.AbsoluteUri),
+                "Hop на чужой origin блокируется ДО сетевого обращения: адрес отсутствует " +
+                "в фактическом списке запросов. Лог: " + string.Join(", ", fake.RequestedUris));
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("редирект на другой origin")),
+                "Блокировка фиксируется предупреждением. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_BlockedCrossOriginDoesNotAffectSafeEndpoint()
+        {
+            var root = new Uri("https://json.test/");
+            var safe = new Uri("https://json.test/api/safe.json");
+            var safeFinal = new Uri("https://json.test/api/safe2.json");
+            var bad = new Uri("https://json.test/api/bad.json");
+            var evil = new Uri("https://evil.test/steal");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/safe.json');</script>" +
+                "<script>fetch('/api/bad.json');</script></body></html>");
+            fake.Add(safe, safeFinal, "application/json",
+                "{\"stream\":\"https://cdn.test/safe.mp3\"}", 1);
+            fake.Add(bad, evil, "application/json",
+                "{\"stream\":\"https://evil.test/live.mp3\"}", 1);
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Безопасный endpoint с same-origin редиректом находит поток, несмотря " +
+                "на заблокированный редирект другого endpoint.");
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == safeFinal.AbsoluteUri),
+                "Разрешённый hop безопасного endpoint выполняется.");
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == evil.AbsoluteUri),
+                "Заблокированный чужой origin отсутствует в фактическом списке запросов. Лог: " +
+                string.Join(", ", fake.RequestedUris));
+        }
+
+        [TestMethod]
+        public async Task Engine_MultipleSameOriginRedirectsWithinBudget()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var final = new Uri("https://json.test/api/data-final.json");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, final, "application/json",
+                "{\"stream\":\"https://cdn.test/live.mp3\"}", 3);
+
+            // 1: стартовая; 2: api (первый ход); 3-5: три same-origin hop-перехода.
+            var options = new DiscoveryOptions { MaxRequests = 6 };
+            var result = await new RadioDiscoveryEngine(fake, options)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count,
+                "Цепочка из нескольких разрешённых редиректов работает в пределах бюджета. " +
+                "Предупреждения: " + string.Join(" | ", result.Warnings));
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == final.AbsoluteUri),
+                "Итоговый адрес цепочки присутствует в фактическом списке запросов.");
+            Assert.IsFalse(result.Warnings.Any(warning =>
+                    warning.Contains("лимит количества страниц и плейлистов")),
+                "Бюджет не исчерпан: 5 из 6 слотов. Предупреждения: " +
+                string.Join(" | ", result.Warnings));
+        }
+
+        [TestMethod]
+        public async Task Engine_UserCancellationDuringApiRedirectDoesNotLeakProtectedHop()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var evil = new Uri("https://evil.test/steal");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, evil, "application/json",
+                "{\"stream\":\"https://evil.test/live.mp3\"}", 1);
+
+            using var cancellation = new CancellationTokenSource();
+            fake.OnRequest = uri =>
+            {
+                if (uri == api)
+                    cancellation.Cancel();
+            };
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, cancellation.Token);
+
+            Assert.AreEqual(DiscoverySessionStatus.Cancelled, result.Session.Status,
+                "Пользовательская отмена во время API-запроса остаётся отменой (R6).");
+            Assert.IsTrue(fake.RequestedUris.Any(uri => uri == api.AbsoluteUri));
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == evil.AbsoluteUri),
+                "Отмена не «протекает» через защиту: hop на чужой origin не выполняется. Лог: " +
+                string.Join(", ", fake.RequestedUris));
+        }
+
+        [TestMethod]
+        public async Task Engine_ApiTimeoutIsNotUserCancellationWithHopProtection()
+        {
+            var root = new Uri("https://json.test/");
+            var api = new Uri("https://json.test/api/data.json");
+            var evil = new Uri("https://evil.test/steal");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(root, "text/html",
+                "<html><head><title>Portal</title></head><body>" +
+                "<script>fetch('/api/data.json');</script></body></html>");
+            fake.Add(api, evil, "application/json",
+                "{\"stream\":\"https://evil.test/live.mp3\"}", 1);
+            fake.FailureFactory = uri => uri == api
+                ? new TimeoutException("HTTP-запрос превысил лимит времени ожидания.")
+                : null;
+
+            var result = await new RadioDiscoveryEngine(fake)
+                .DiscoverAsync(root.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreNotEqual(DiscoverySessionStatus.Cancelled, result.Session.Status,
+                "Timeout API-запроса не является пользовательской отменой (R6).");
+            Assert.IsTrue(result.Warnings.Any(warning =>
+                    warning.Contains("лимит времени ожидания")),
+                "Предупреждения: " + string.Join(" | ", result.Warnings));
+            Assert.IsFalse(fake.RequestedUris.Any(uri => uri == evil.AbsoluteUri),
+                "Защитная логика не нарушена: чужой origin не запрошен. Лог: " +
+                string.Join(", ", fake.RequestedUris));
+        }
+
+        // --- RT-DISCOVERY-001-R12: вычисляемые имена свойств в fetch ---
+
+        [TestMethod]
+        public void FindEndpoints_ComputedPropertyNamePostIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/data', { ['method']: 'POST' });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Вычисляемое имя свойства ['method'] блокируется независимо от значения.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("вычисляемым именем свойства")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_ComputedPropertyNameGetIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/data', { ['method']: 'GET' });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "['method']: 'GET' тоже блокируется: имя свойства вычисляемое, " +
+                "гарантировать GET нельзя.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("вычисляемым именем свойства")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_ComputedPropertyNameWithDynamicValueIsBlocked()
+        {
+            var warnings = new List<string>();
+            var endpoints = JsonApiResolver.FindEndpoints(
+                "fetch('/api/data', { ['method']: dynamicMethod });",
+                new Uri("https://json.test/app.js"), warnings);
+
+            Assert.AreEqual(0, endpoints.Count,
+                "Вычисляемый ключ с динамическим значением блокируется.");
+            Assert.IsTrue(warnings.Any(warning => warning.Contains("вычисляемым именем свойства")),
+                "Предупреждения: " + string.Join(" | ", warnings));
+        }
+
+        [TestMethod]
+        public void FindEndpoints_AmbiguousOptionsVariantsAreSkipped()
+        {
+            // Несколько вариантов неоднозначных options — каждый пропускается с предупреждением.
+            var nonObjectWarnings = new List<string>();
+            var nonObject = JsonApiResolver.FindEndpoints(
+                "fetch('/api/a', someOptions);",
+                new Uri("https://json.test/app.js"), nonObjectWarnings);
+            Assert.AreEqual(0, nonObject.Count, "Необъектный options блокируется.");
+            Assert.IsTrue(nonObjectWarnings.Any(warning => warning.Contains("необъектным")),
+                "Предупреждения: " + string.Join(" | ", nonObjectWarnings));
+
+            var unrecognizedWarnings = new List<string>();
+            var unrecognized = JsonApiResolver.FindEndpoints(
+                "fetch('/api/b', { timeout: 5000);",
+                new Uri("https://json.test/app.js"), unrecognizedWarnings);
+            Assert.AreEqual(0, unrecognized.Count,
+                "Нераспознаваемый объект options (скобки не закрыты — граница не определена) блокируется.");
+            Assert.IsTrue(unrecognizedWarnings.Any(warning => warning.Contains("нераспознанным")),
+                "Предупреждения: " + string.Join(" | ", unrecognizedWarnings));
+
+            var computedWarnings = new List<string>();
+            var computed = JsonApiResolver.FindEndpoints(
+                "fetch('/api/c', { ['m']: 'GET' });",
+                new Uri("https://json.test/app.js"), computedWarnings);
+            Assert.AreEqual(0, computed.Count,
+                "Вычисляемое имя свойства в любом виде блокируется.");
+            Assert.IsTrue(computedWarnings.Any(warning => warning.Contains("вычисляемым именем свойства")),
+                "Предупреждения: " + string.Join(" | ", computedWarnings));
+        }
     }
 }

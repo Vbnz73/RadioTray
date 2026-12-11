@@ -94,9 +94,12 @@ namespace RadioTray.Discovery
                 context.Budget.ApiRequestsUsed++;
                 try
                 {
+                    // Политика same-origin применяется КАЖДОМУ redirect-hop до сетевого
+                    // обращения: цепочка редиректов не может увести запрос на чужой origin.
                     var document = await context.Http
                         .GetAsync(endpoint, context.Options.MaxPageBytes, cancellationToken,
-                            context.Budget.TryBeginRequest)
+                            context.Budget.TryBeginRequest,
+                            hopUri => CatalogUrlPolicy.IsSameOrigin(hopUri, context.PageUri))
                         .ConfigureAwait(false);
                     context.Budget.TryVisit(document.FinalUri.AbsoluteUri);
 
@@ -206,9 +209,12 @@ namespace RadioTray.Discovery
             }
 
             // Извлекаем объект options с учётом вложенных скобок и строк; заодно фиксируем
-            // spread-оператор вне строк (может переопределить метод).
+            // spread-оператор вне строк (может переопределить метод) и вычисляемые имена
+            // свойств (['method'] и подобные — метод недостоверен в принципе).
             var depth = 0;
             var spread = false;
+            var computedKey = false;
+            var expectKey = true;
             var start = position;
             var limit = Math.Min(text.Length, start + 800);
             var quote = '\0';
@@ -230,12 +236,27 @@ namespace RadioTray.Discovery
                 else if (character == '{')
                 {
                     depth++;
+                    expectKey = true;
                 }
                 else if (character == '}')
                 {
                     depth--;
                     if (depth == 0)
                         break;
+                }
+                else if (character == ',')
+                {
+                    expectKey = true;
+                }
+                else if (character == ':')
+                {
+                    expectKey = false;
+                }
+                else if (character == '[' && expectKey)
+                {
+                    // Квадратная скобка в позиции ключа: вычисляемое имя свойства
+                    // (['method']: 'POST') — метод запроса статически недостоверен.
+                    computedKey = true;
                 }
                 else if (character == '.' && index + 2 < limit &&
                          text[index + 1] == '.' && text[index + 2] == '.')
@@ -258,6 +279,14 @@ namespace RadioTray.Discovery
             if (spread)
             {
                 warning = "Обнаружен fetch() с оператором spread — метод запроса определить нельзя, вызов пропущен.";
+                return false;
+            }
+
+            // Вычисляемое имя свойства (['method'] и подобные): даже литерал значения
+            // не гарантирует GET, поскольку ключ не является идентификатором method.
+            if (computedKey)
+            {
+                warning = "Обнаружен fetch() с вычисляемым именем свойства options — вызов пропущен как небезопасный.";
                 return false;
             }
 

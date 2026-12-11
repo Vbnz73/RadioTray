@@ -17,6 +17,7 @@ namespace RadioTray.Discovery
     public sealed class SafeHttpDiscoveryClient : IDiscoveryHttpClient, IDisposable
     {
         private readonly HttpClient _client;
+        private readonly bool _ownsClient;
         private readonly int _maxRedirects;
         private readonly int _timeoutSeconds;
 
@@ -38,10 +39,24 @@ namespace RadioTray.Discovery
             {
                 Timeout = Timeout.InfiniteTimeSpan
             };
+            _ownsClient = true;
             // Некоторые радиосайты блокируют неизвестные User-Agent. Используем обычный браузерный заголовок.
             _client.DefaultRequestHeaders.UserAgent.ParseAdd(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             _client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/json,application/vnd.apple.mpegurl,application/x-mpegURL,audio/x-mpegurl,audio/*,text/plain;q=0.8,*/*;q=0.2");
+        }
+
+        /// <summary>
+        /// Конструктор с подменённым HttpClient (используется в тестах для проверки
+        /// порядка сетевых обращений). Клиентом не владеет и не освобождается.
+        /// </summary>
+        public SafeHttpDiscoveryClient(DiscoveryOptions options, HttpClient client)
+        {
+            if (options == null) throw new ArgumentNullException(nameof(options));
+            _client = client ?? throw new ArgumentNullException(nameof(client));
+            _maxRedirects = Math.Max(0, options.MaxRedirects);
+            _timeoutSeconds = Math.Max(1, options.TimeoutSeconds);
+            _ownsClient = false;
         }
 
         /// <summary>
@@ -62,7 +77,8 @@ namespace RadioTray.Discovery
             Uri uri,
             int maxBytes,
             CancellationToken cancellationToken,
-            Func<bool>? tryAcquireRequestSlot = null)
+            Func<bool>? tryAcquireRequestSlot = null,
+            Func<Uri, bool>? isHopAllowed = null)
         {
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
 
@@ -75,6 +91,13 @@ namespace RadioTray.Discovery
                 {
                     for (var redirect = 0; ; redirect++)
                     {
+                        // Политика допустимости перехода (например, same-origin для API)
+                        // проверяется ДО сетевого обращения и ДО расходования бюджетного слота:
+                        // запрещённый hop не получает ни запроса, ни слота.
+                        if (redirect > 0 && isHopAllowed != null && !isHopAllowed(current))
+                            throw new InvalidOperationException(
+                                "Политика безопасности: редирект на другой origin запрещён до сетевого обращения: " + current);
+
                         // Первый ход оплачен вызывающим кодом; каждый переход редиректа — отдельный
                         // сетевой ход: слот запрашивается заранее, без списания задним числом.
                         if (redirect > 0 && tryAcquireRequestSlot != null && !tryAcquireRequestSlot())
@@ -249,7 +272,9 @@ namespace RadioTray.Discovery
 
         public void Dispose()
         {
-            _client.Dispose();
+            // Подменённый HttpClient (тестовый конструктор) принадлежит вызывающему коду.
+            if (_ownsClient)
+                _client.Dispose();
         }
     }
 }
