@@ -38,6 +38,11 @@ namespace RadioTray.Prototype
 
         private SiteRow SelectedSite => SitesGrid.SelectedItem as SiteRow;
 
+        private void Window_Activated(object sender, EventArgs e)
+        {
+            RefreshSites();
+        }
+
         private void RefreshSites()
         {
             var previouslySelectedId = SelectedSite?.Site.Id;

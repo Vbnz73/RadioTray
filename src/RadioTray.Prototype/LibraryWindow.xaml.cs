@@ -29,6 +29,12 @@ namespace RadioTray.Prototype
             }
         }
 
+        private void Window_Activated(object sender, EventArgs e)
+        {
+            if (!_loading)
+                RefreshStations();
+        }
+
         private void LoadProfilesAndGenres()
         {
             _loading = true;
