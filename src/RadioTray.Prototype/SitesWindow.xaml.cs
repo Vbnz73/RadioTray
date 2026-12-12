@@ -18,6 +18,7 @@ namespace RadioTray.Prototype
             _profileId = profileId;
             _openSite = openSite ?? throw new ArgumentNullException(nameof(openSite));
             InitializeComponent();
+            WindowLayoutManager.Attach(this, "Sites");
             var menu = new System.Windows.Controls.ContextMenu();
             var favoriteItem = new System.Windows.Controls.MenuItem { Header = "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0441\u0430\u0439\u0442 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435" };
             favoriteItem.Click += (sender, args) => ToggleSiteFavorite();

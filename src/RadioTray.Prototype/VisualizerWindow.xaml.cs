@@ -28,6 +28,7 @@ namespace RadioTray.Prototype
         public VisualizerWindow()
         {
             InitializeComponent();
+            WindowLayoutManager.Attach(this, "Visualizer");
             _renderTimer = new DispatcherTimer(DispatcherPriority.Render)
             {
                 Interval = TimeSpan.FromMilliseconds(33)
