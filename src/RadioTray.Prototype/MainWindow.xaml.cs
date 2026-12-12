@@ -666,7 +666,13 @@ namespace RadioTray.Prototype
             {
                 StatusText.Text = value;
                 if (_trayIcon != null)
-                    _trayIcon.Text = value.Length > 63 ? value.Substring(0, 60) + "..." : "RadioTray — " + value;
+                {
+                    // Ограничение NotifyIcon.Text относится ко всей строке вместе с префиксом.
+                    var trayText = "RadioTray — " + (value ?? string.Empty);
+                    _trayIcon.Text = trayText.Length > 63
+                        ? trayText.Substring(0, 60) + "..."
+                        : trayText;
+                }
             }), DispatcherPriority.Background);
         }
 
