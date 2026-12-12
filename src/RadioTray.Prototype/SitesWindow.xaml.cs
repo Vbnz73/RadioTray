@@ -12,14 +12,16 @@ namespace RadioTray.Prototype
         private readonly StationDiscoveryService _discoveryService;
         private readonly Guid _profileId;
         private readonly Action<string> _playStream;
+        private readonly Action<Site, bool> _openSite;
 
         public SitesWindow(RadioLibraryService libraryService, StationDiscoveryService discoveryService,
-            Guid profileId, Action<string> playStream)
+            Guid profileId, Action<string> playStream, Action<Site, bool> openSite)
         {
             _libraryService = libraryService ?? throw new ArgumentNullException(nameof(libraryService));
             _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
+            _openSite = openSite ?? throw new ArgumentNullException(nameof(openSite));
             InitializeComponent();
             var menu = new System.Windows.Controls.ContextMenu();
             var favoriteItem = new System.Windows.Controls.MenuItem { Header = "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u0441\u0430\u0439\u0442 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435" };
@@ -134,7 +136,7 @@ namespace RadioTray.Prototype
             }
         }
 
-        private void FindStationsButton_Click(object sender, RoutedEventArgs e)
+        private void OpenSiteButton_Click(object sender, RoutedEventArgs e)
         {
             var selected = SelectedSite;
             if (selected == null)
@@ -142,11 +144,8 @@ namespace RadioTray.Prototype
                 MessageBox.Show("Сначала выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            var window = new DiscoveryWindow(_discoveryService, _libraryService, _profileId, _playStream, selected.CanonicalUrl)
-            {
-                Owner = this
-            };
-            window.Show();
+
+            _openSite(selected.Site, false);
         }
 
         private sealed class SiteRow

@@ -140,6 +140,18 @@ namespace RadioTray.Prototype
             RatingComboBox.SelectedIndex = preference?.Rating ?? 0;
         }
 
+        public void SelectStation(Guid stationId)
+        {
+            RefreshStations();
+            var row = (StationsGrid.ItemsSource as List<StationListItem>)?.FirstOrDefault(item => item.Station.Id == stationId);
+            if (row == null)
+                return;
+
+            StationsGrid.SelectedItem = row;
+            StationsGrid.ScrollIntoView(row);
+            Activate();
+        }
+
         private ListenerProfile SelectedProfile => ProfileComboBox.SelectedItem as ListenerProfile;
         private StationListItem SelectedStation => StationsGrid.SelectedItem as StationListItem;
 

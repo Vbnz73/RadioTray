@@ -13,17 +13,19 @@ namespace RadioTray.Prototype
         private readonly RadioLibraryService _service;
         private readonly Guid _profileId;
         private readonly Action<string> _playStream;
-        private readonly StationDiscoveryService _discoveryService;
+        private readonly Action<Guid> _openStationInLibrary;
+        private readonly Action<Site, bool> _openSite;
         private List<FavoriteRow> _allRows = new List<FavoriteRow>();
         private List<StationFavoriteRow> _stationRows = new List<StationFavoriteRow>();
         private List<SiteFavoriteRow> _siteRows = new List<SiteFavoriteRow>();
 
-        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<string> playStream, StationDiscoveryService discoveryService)
+        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<string> playStream, Action<Guid> openStationInLibrary, Action<Site, bool> openSite)
         {
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
-            _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
+            _openStationInLibrary = openStationInLibrary ?? throw new ArgumentNullException(nameof(openStationInLibrary));
+            _openSite = openSite ?? throw new ArgumentNullException(nameof(openSite));
             InitializeComponent();
             LoadFavorites();
         }
@@ -106,6 +108,12 @@ namespace RadioTray.Prototype
                 MessageBox.Show("Выберите поток.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
+            var answer = MessageBox.Show(
+                "Убрать поток «" + SelectedFavorite.DisplayName + "» из избранного? Сам поток останется в библиотеке.",
+                "Подтверждение", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes)
+                return;
+
             _service.SetStreamFavorite(_profileId, SelectedFavorite.Stream.Id, false);
             LoadFavorites();
         }
@@ -113,14 +121,27 @@ namespace RadioTray.Prototype
         private StationFavoriteRow SelectedStation => FavoriteStationsGrid.SelectedItem as StationFavoriteRow;
         private SiteFavoriteRow SelectedSite => FavoriteSitesGrid.SelectedItem as SiteFavoriteRow;
 
-        private void PlayStationButton_Click(object sender, RoutedEventArgs e)
+        private void OpenStationButton_Click(object sender, RoutedEventArgs e)
         {
-            var stream = SelectedStation?.Station.Streams.FirstOrDefault();
-            if (stream == null) { MessageBox.Show("У станции нет доступных потоков.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-            _playStream(stream.Url);
+            if (SelectedStation == null)
+            {
+                MessageBox.Show("Выберите станцию.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            _openStationInLibrary(SelectedStation.Station.Id);
         }
 
-        private void FavoriteStationsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => PlayStationButton_Click(sender, e);
+        private void FavoriteStationsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(
+                FavoriteStationsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row == null)
+                return;
+
+            FavoriteStationsGrid.SelectedItem = row.Item;
+            OpenStationButton_Click(sender, e);
+        }
 
         private void RemoveStationButton_Click(object sender, RoutedEventArgs e)
         {
@@ -129,14 +150,38 @@ namespace RadioTray.Prototype
             LoadFavorites();
         }
 
-        private void FindSiteButton_Click(object sender, RoutedEventArgs e)
+        private void OpenSiteButton_Click(object sender, RoutedEventArgs e)
         {
-            if (SelectedSite == null) { MessageBox.Show("Выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-            var window = new DiscoveryWindow(_discoveryService, _service, _profileId, _playStream, SelectedSite.CanonicalUrl) { Owner = this };
-            window.Show();
+            if (SelectedSite == null)
+            {
+                MessageBox.Show("Выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            _openSite(SelectedSite.Site, false);
         }
 
-        private void FavoriteSitesGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => FindSiteButton_Click(sender, e);
+        private void FindSiteButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (SelectedSite == null)
+            {
+                MessageBox.Show("Выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            _openSite(SelectedSite.Site, true);
+        }
+
+        private void FavoriteSitesGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var row = ItemsControl.ContainerFromElement(
+                FavoriteSitesGrid, e.OriginalSource as DependencyObject) as DataGridRow;
+            if (row == null)
+                return;
+
+            FavoriteSitesGrid.SelectedItem = row.Item;
+            OpenSiteButton_Click(sender, e);
+        }
 
         private void RemoveSiteButton_Click(object sender, RoutedEventArgs e)
         {

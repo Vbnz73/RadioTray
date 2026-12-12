@@ -4,7 +4,9 @@ using RadioTray.Application.Logging;
 using RadioTray.Discovery;
 using RadioTray.Persistence;
 using System;
+using System.Collections.Generic;
 using System.Text;
+using RadioTray.Core.Entities;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -37,6 +39,11 @@ namespace RadioTray.Prototype
         // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
         private int _playbackRequestId;
+        // Повторное нажатие кнопки активирует уже открытое окно, а не создаёт копию.
+        private LibraryWindow _libraryWindow;
+        private FavoritesWindow _favoritesWindow;
+        private SitesWindow _sitesWindow;
+        private readonly Dictionary<Guid, DiscoveryWindow> _siteWindows = new Dictionary<Guid, DiscoveryWindow>();
 
         public MainWindow(LogPipeline logPipeline)
         {
@@ -96,8 +103,15 @@ namespace RadioTray.Prototype
             if (_libraryService == null)
                 return;
 
-            var window = new LibraryWindow(_libraryService, PlayStreamFromWindow) { Owner = this };
-            window.Show();
+            if (_libraryWindow != null)
+            {
+                ActivateChildWindow(_libraryWindow);
+                return;
+            }
+
+            _libraryWindow = new LibraryWindow(_libraryService, PlayStreamFromWindow) { Owner = this };
+            _libraryWindow.Closed += (s, args) => _libraryWindow = null;
+            _libraryWindow.Show();
         }
 
         private void ThemeButton_Click(object sender, RoutedEventArgs e)
@@ -111,9 +125,18 @@ namespace RadioTray.Prototype
             if (_libraryService == null)
                 return;
 
+            if (_favoritesWindow != null)
+            {
+                ActivateChildWindow(_favoritesWindow);
+                return;
+            }
+
             var profile = _libraryService.GetOrCreateDefaultProfile();
-            var window = new FavoritesWindow(_libraryService, profile.Id, PlayStreamFromWindow, _discoveryService) { Owner = this };
-            window.Show();
+            _favoritesWindow = new FavoritesWindow(
+                _libraryService, profile.Id, PlayStreamFromWindow,
+                OpenStationInLibrary, OpenSiteWindow) { Owner = this };
+            _favoritesWindow.Closed += (s, args) => _favoritesWindow = null;
+            _favoritesWindow.Show();
         }
 
         private void DiscoverButton_Click(object sender, RoutedEventArgs e)
@@ -121,12 +144,80 @@ namespace RadioTray.Prototype
             if (_libraryService == null || _discoveryService == null)
                 return;
 
+            if (_sitesWindow != null)
+            {
+                ActivateChildWindow(_sitesWindow);
+                return;
+            }
+
             var profile = _libraryService.GetOrCreateDefaultProfile();
-            var window = new SitesWindow(_libraryService, _discoveryService, profile.Id, PlayStreamFromWindow)
+            _sitesWindow = new SitesWindow(
+                _libraryService, _discoveryService, profile.Id, PlayStreamFromWindow, OpenSiteWindow)
             {
                 Owner = this
             };
+            _sitesWindow.Closed += (s, args) => _sitesWindow = null;
+            _sitesWindow.Show();
+        }
+
+        private static void ActivateChildWindow(Window window)
+        {
+            if (window == null)
+                return;
+
+            if (!window.IsVisible)
+                window.Show();
+
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+
+            window.Activate();
+        }
+
+        private void OpenStationInLibrary(Guid stationId)
+        {
+            if (_libraryService == null)
+                return;
+
+            if (_libraryWindow == null)
+            {
+                _libraryWindow = new LibraryWindow(_libraryService, PlayStreamFromWindow) { Owner = this };
+                _libraryWindow.Closed += (s, args) => _libraryWindow = null;
+                _libraryWindow.Show();
+            }
+            else
+            {
+                ActivateChildWindow(_libraryWindow);
+            }
+
+            _libraryWindow.SelectStation(stationId);
+        }
+
+        private void OpenSiteWindow(Site site, bool startSearch = false)
+        {
+            if (site == null || _discoveryService == null || _libraryService == null)
+                return;
+
+            if (_siteWindows.TryGetValue(site.Id, out var existing))
+            {
+                ActivateChildWindow(existing);
+                if (startSearch)
+                    existing.StartSearch();
+                return;
+            }
+
+            var profile = _libraryService.GetOrCreateDefaultProfile();
+            var window = new DiscoveryWindow(
+                _discoveryService, _libraryService, profile.Id, PlayStreamFromWindow, site.CanonicalUrl)
+            {
+                Owner = this,
+                Title = "Окно сайта — RadioTray"
+            };
+            _siteWindows[site.Id] = window;
+            window.Closed += (s, args) => _siteWindows.Remove(site.Id);
             window.Show();
+            if (startSearch)
+                window.StartSearch();
         }
 
         private void PlayStreamFromWindow(string url)

@@ -45,7 +45,7 @@
                 <Button Content="Добавить сайт" Click="AddSiteButton_Click"/>
                 <Button Content="Добавить в избранное" Click="AddSiteFavoriteButton_Click"/>
                 <Button Content="Удалить" Click="DeleteSiteButton_Click"/>
-                <Button Content="Найти станции" Click="FindStationsButton_Click" Margin="0"
+                <Button Content="Открыть сайт" Click="OpenSiteButton_Click" Margin="0"
                         Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>
             </StackPanel>
         </DockPanel>
