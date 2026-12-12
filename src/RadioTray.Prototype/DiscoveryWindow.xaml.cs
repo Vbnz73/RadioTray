@@ -60,6 +60,12 @@ namespace RadioTray.Prototype
             if (row != null) StreamsGrid.SelectedItem = row.Item;
         }
 
+        // Вызывается внешней командой «Найти станции на сайте»; поиск остаётся явным действием.
+        public void StartSearch()
+        {
+            FindButton_Click(this, new RoutedEventArgs());
+        }
+
         private async void FindButton_Click(object sender, RoutedEventArgs e)
         {
             var pageUrl = PageUrlTextBox.Text.Trim();
