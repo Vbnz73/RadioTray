@@ -152,6 +152,20 @@ namespace RadioTray.Prototype
             Set("ControlHover", IsDark ? "#344A3A" : "#DCE8D8");
             Set("LogBackground", IsDark ? "#0B120E" : "#17251D");
             Set("LogForeground", "#DCE8DC");
+
+            // Стандартные шаблоны WPF читают системные кисти напрямую.
+            // Переопределяем их палитрой приложения, чтобы не появлялся системный синий.
+            var resources = System.Windows.Application.Current.Resources;
+            resources[SystemColors.HighlightBrushKey] = resources["SelectionSurface"];
+            resources[SystemColors.HighlightTextBrushKey] = resources["TextPrimary"];
+            resources[SystemColors.HotTrackBrushKey] = resources["Accent"];
+            resources[SystemColors.ControlBrushKey] = resources["MutedSurface"];
+            resources[SystemColors.ControlLightBrushKey] = resources["MutedSurface"];
+            resources[SystemColors.ControlTextBrushKey] = resources["TextPrimary"];
+            resources[SystemColors.WindowBrushKey] = resources["SurfaceBackground"];
+            resources[SystemColors.WindowTextBrushKey] = resources["TextPrimary"];
+            resources[SystemColors.InactiveSelectionHighlightBrushKey] = resources["SelectionSurface"];
+            resources[SystemColors.InactiveSelectionHighlightTextBrushKey] = resources["TextPrimary"];
         }
 
         private static void Set(string key, string value)
