@@ -208,7 +208,7 @@ namespace RadioTray.Prototype
 
             var profile = _libraryService.GetOrCreateDefaultProfile();
             var window = new DiscoveryWindow(
-                _discoveryService, _libraryService, profile.Id, PlayStreamFromWindow, site.CanonicalUrl, site.Id)
+                _discoveryService, _libraryService, profile.Id, PlayStreamFromWindow, site.CanonicalUrl)
             {
                 Owner = this,
                 Title = "Окно сайта — RadioTray"

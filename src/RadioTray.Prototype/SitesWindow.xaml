@@ -24,7 +24,7 @@
                        FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
         </StackPanel>
         <Border Grid.Row="1" Background="{DynamicResource SurfaceBackground}" CornerRadius="9" Padding="10">
-            <DataGrid x:Name="SitesGrid" AutoGenerateColumns="False" IsReadOnly="True"
+            <DataGrid x:Name="SitesGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionChanged="SitesGrid_SelectionChanged"
                       CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                       Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
@@ -43,7 +43,7 @@
                        Foreground="{DynamicResource TextMuted}"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Добавить сайт" Click="AddSiteButton_Click"/>
-                <Button Content="Добавить в избранное" Click="AddSiteFavoriteButton_Click"/>
+                <Button x:Name="FavoriteSiteButton" Content="Добавить в избранное" Click="AddSiteFavoriteButton_Click"/>
                 <Button Content="Удалить" Click="DeleteSiteButton_Click"/>
                 <Button Content="Открыть сайт" Click="OpenSiteButton_Click" Margin="0"
                         Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>

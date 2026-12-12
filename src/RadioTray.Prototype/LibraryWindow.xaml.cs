@@ -140,6 +140,14 @@ namespace RadioTray.Prototype
 
         public void SelectStation(Guid stationId)
         {
+            // Снимаем фильтры, чтобы выбранная из избранного станция точно попала в список.
+            _loading = true;
+            SearchTextBox.Clear();
+            GenreFilterComboBox.SelectedIndex = 0;
+            FavoritesOnlyCheckBox.IsChecked = false;
+            IncludeHiddenCheckBox.IsChecked = true;
+            _loading = false;
+
             RefreshStations();
             var row = (StationsGrid.ItemsSource as List<StationListItem>)?.FirstOrDefault(item => item.Station.Id == stationId);
             if (row == null)

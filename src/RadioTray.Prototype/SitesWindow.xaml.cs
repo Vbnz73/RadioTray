@@ -40,6 +40,7 @@ namespace RadioTray.Prototype
 
         private void RefreshSites()
         {
+            var previouslySelectedId = SelectedSite?.Site.Id;
             var stations = _libraryService.GetAllStations();
             var rows = _libraryService.GetSites().Select(site => new SiteRow
             {
@@ -57,7 +58,22 @@ namespace RadioTray.Prototype
                      string.Equals(website.Host, siteUri.Host, StringComparison.OrdinalIgnoreCase)))
             }).ToList();
             SitesGrid.ItemsSource = rows;
+            SitesGrid.SelectedItem = rows.FirstOrDefault(row => previouslySelectedId.HasValue && row.Site.Id == previouslySelectedId.Value);
             InfoText.Text = "Сайтов: " + rows.Count;
+            UpdateFavoriteButtonText();
+        }
+
+        private void SitesGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            UpdateFavoriteButtonText();
+        }
+
+        private void UpdateFavoriteButtonText()
+        {
+            if (FavoriteSiteButton != null)
+                FavoriteSiteButton.Content = SelectedSite?.IsFavorite == true
+                    ? "Удалить из избранного"
+                    : "Добавить в избранное";
         }
 
         private void SitesGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -68,15 +84,7 @@ namespace RadioTray.Prototype
 
         private void AddSiteFavoriteButton_Click(object sender, RoutedEventArgs e)
         {
-            var selected = SelectedSite;
-            if (selected == null)
-            {
-                MessageBox.Show("Сначала выберите сайт.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-            _libraryService.SetSiteFavorite(_profileId, selected.Site.Id, true);
-            RefreshSites();
-            InfoText.Text = "Сайт добавлен в избранное.";
+            ToggleSiteFavorite();
         }
         private void ToggleFavoriteButton_Click(object sender, RoutedEventArgs e) => ToggleSiteFavorite();
         private void ToggleSiteFavorite()
@@ -85,6 +93,7 @@ namespace RadioTray.Prototype
             if (selected == null) return;
             _libraryService.SetSiteFavorite(_profileId, selected.Site.Id, !selected.IsFavorite);
             RefreshSites();
+            InfoText.Text = selected.IsFavorite ? "Сайт убран из избранного." : "Сайт добавлен в избранное.";
         }
 
         private void AddSiteButton_Click(object sender, RoutedEventArgs e)

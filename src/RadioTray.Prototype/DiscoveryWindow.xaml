@@ -25,7 +25,7 @@
 
         <StackPanel Grid.Row="0" Margin="0,0,0,14">
             <TextBlock Text="Окно сайта" FontSize="25" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-            <TextBlock Text="Сохранённые станции и потоки выбранного сайта. Поиск запускается только по кнопке."
+            <TextBlock Text="Вставьте адрес сайта — RadioTray попробует найти станции и варианты потоков"
                        FontSize="12" Foreground="{DynamicResource TextMuted}" Margin="0,3,0,0"/>
         </StackPanel>
 
@@ -58,7 +58,7 @@
                               SelectionChanged="CandidatesGrid_SelectionChanged" PreviewMouseRightButtonDown="CandidatesGrid_PreviewMouseRightButtonDown">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Станция / канал" Binding="{Binding Name}" Width="*"/>
-                            
+                            <DataGridTextColumn Header="Жанр" Binding="{Binding GenresText}" Width="100"/>
                             <DataGridTextColumn Header="Потоки" Binding="{Binding StreamCount}" Width="62"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -78,7 +78,6 @@
                             <DataGridTextColumn Header="Название потока" Binding="{Binding Name}" Width="190"/>
                             <DataGridTextColumn Header="Формат" Binding="{Binding FormatText}" Width="82"/>
                             <DataGridTextColumn Header="Качество" Binding="{Binding BitrateText}" Width="85"/>
-                            <DataGridTextColumn Header="Жанр" Binding="{Binding GenresText}" Width="115"/>
                             <DataGridTextColumn Header="Адрес потока" Binding="{Binding Url}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
