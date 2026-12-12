@@ -36,10 +36,10 @@
                         IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="FavoritesButton" Content="Избранное" Click="FavoritesButton_Click"
                         IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
-                <Button x:Name="ThemeButton" Content="Тёмная тема" Click="ThemeButton_Click"
+                <Button x:Name="ThemeButton" Content="Deep Moss" Click="ThemeButton_Click"
                         Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="DiscoverButton" Content="Сайты" Click="DiscoverButton_Click"
-                        IsEnabled="False" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0" Margin="0"/>
+                        IsEnabled="False" Background="{DynamicResource Accent}" Foreground="{DynamicResource AccentForeground}" BorderThickness="0" Margin="0"/>
             </WrapPanel>
         </DockPanel>
         <Border Grid.Row="1" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
@@ -59,7 +59,7 @@
             <StackPanel>
                 <TextBlock Text="Воспроизведение" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,12"/>
                 <WrapPanel>
-                    <Button x:Name="PlayButton" Content="▶  Слушать" Click="PlayButton_Click" Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>
+                    <Button x:Name="PlayButton" Content="▶  Слушать" Click="PlayButton_Click" Background="{DynamicResource Accent}" Foreground="{DynamicResource AccentForeground}" BorderThickness="0"/>
                     <Button x:Name="StopButton" Content="■  Стоп" Click="StopButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                     <Button x:Name="PauseButton" Content="Ⅱ  Пауза" Click="PauseButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                     <Button x:Name="VisualizerButton" Content="Визуализатор" Click="VisualizerButton_Click" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>

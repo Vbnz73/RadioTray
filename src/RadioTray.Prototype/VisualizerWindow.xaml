@@ -4,13 +4,13 @@
         Title="RadioTray — Visualiser"
         Width="900" Height="520" MinWidth="560" MinHeight="360"
         WindowStartupLocation="CenterOwner"
-        Background="#080B14" Foreground="#E8ECF8"
+        Background="{DynamicResource WindowBackground}" Foreground="{DynamicResource TextPrimary}"
         Loaded="Window_Loaded" Closed="Window_Closed">
     <Window.Resources>
         <LinearGradientBrush x:Key="SpectrumBrush" StartPoint="0,1" EndPoint="0,0">
-            <GradientStop Color="#16D9C5" Offset="0"/>
-            <GradientStop Color="#35A7F2" Offset="0.48"/>
-            <GradientStop Color="#B56BFF" Offset="1"/>
+            <GradientStop Color="#38513F" Offset="0"/>
+            <GradientStop Color="#73966B" Offset="0.48"/>
+            <GradientStop Color="#B7D29A" Offset="1"/>
         </LinearGradientBrush>
     </Window.Resources>
     <Grid Margin="18">
@@ -21,7 +21,7 @@
         </Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,12">
             <TextBlock Text="RADIO VISUALISER" FontSize="16" FontWeight="SemiBold"
-                       Foreground="#E8ECF8" VerticalAlignment="Center"/>
+                       Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
             <ComboBox x:Name="ModeComboBox" Width="190" Height="30"
                       SelectedIndex="0" HorizontalAlignment="Right"
                       Background="#172033" Foreground="#E8ECF8"
@@ -31,15 +31,15 @@
                 <ComboBoxItem Content="Осциллограмма"/>
             </ComboBox>
         </DockPanel>
-        <Border Grid.Row="1" Background="#05070D" BorderBrush="#202A40"
+        <Border Grid.Row="1" Background="{DynamicResource LogBackground}" BorderBrush="{DynamicResource BorderDefault}"
                 BorderThickness="1" CornerRadius="10" Padding="12">
             <Canvas x:Name="VisualCanvas" ClipToBounds="True"/>
         </Border>
         <DockPanel Grid.Row="2" Margin="2,10,2,0">
             <TextBlock Text="WINAMP-STYLE • LIVE AUDIO ANALYSIS"
-                       FontSize="10" Foreground="#64748B"/>
+                       FontSize="10" Foreground="{DynamicResource TextMuted}"/>
             <TextBlock x:Name="CaptureStatusText" Text="Ожидание аудиоустройства"
-                       FontSize="10" Foreground="#7DD3FC" HorizontalAlignment="Right"/>
+                       FontSize="10" Foreground="{DynamicResource Accent}" HorizontalAlignment="Right"/>
         </DockPanel>
     </Grid>
 </Window>
