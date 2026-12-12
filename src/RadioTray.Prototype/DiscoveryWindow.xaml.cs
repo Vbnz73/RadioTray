@@ -218,6 +218,11 @@ namespace RadioTray.Prototype
             GenreComboBox.Text = (StreamsGrid.SelectedItem as StreamListItem)?.GenresText ?? string.Empty;
         }
 
+        private void StreamsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            GenreComboBox.Text = (StreamsGrid.SelectedItem as StreamListItem)?.GenresText ?? string.Empty;
+        }
+
         private void ListenButton_Click(object sender, RoutedEventArgs e)
         {
             var stream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;

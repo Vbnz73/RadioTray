@@ -70,6 +70,7 @@
                                DockPanel.Dock="Top" Margin="2,0,0,9"/>
                     <DataGrid x:Name="StreamsGrid" AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
+                              SelectionChanged="StreamsGrid_SelectionChanged"
                               HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
                               MouseDoubleClick="StreamsGrid_MouseDoubleClick" PreviewMouseRightButtonDown="StreamsGrid_PreviewMouseRightButtonDown"
