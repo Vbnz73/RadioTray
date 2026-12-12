@@ -50,13 +50,14 @@ namespace RadioTray.Prototype
             _log = logPipeline ?? throw new ArgumentNullException(nameof(logPipeline));
             _logSettings = logPipeline.Settings;
             InitializeComponent();
+            WindowLayoutManager.Attach(this, "Main");
             InitializeLogTimer();
             InitializeTray();
         }
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
-            ThemeButton.Content = ThemeManager.IsDark ? "Светлая тема" : "Тёмная тема";
+            ThemeButton.Content = ThemeManager.IsDark ? "Светлая тема" : "Deep Moss";
             // Окно уже показано: нативный движок загружаем в фоне, не блокируя интерфейс.
             WriteLog("Окно RadioTray открыто. Запускаю LibVLC в фоновом режиме...");
             SetStatus("Загрузка аудиодвижка…");
