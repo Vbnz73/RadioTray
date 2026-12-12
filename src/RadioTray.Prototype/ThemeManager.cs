@@ -40,7 +40,7 @@ namespace RadioTray.Prototype
         }
         private static void Set(string key, string value)
         {
-            Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
+            System.Windows.Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
         }
     }
 }
