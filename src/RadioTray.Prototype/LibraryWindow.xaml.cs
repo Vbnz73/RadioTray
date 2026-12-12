@@ -19,7 +19,6 @@ namespace RadioTray.Prototype
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             InitializeComponent();
-            WindowLayoutManager.Attach(this, "Library", StationsColumn, StreamsColumn, LibrarySplitter);
             ConfigureContextMenus();
             LoadProfilesAndGenres();
             if (favoritesOnly)

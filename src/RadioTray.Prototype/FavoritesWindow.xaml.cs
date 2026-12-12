@@ -27,7 +27,6 @@ namespace RadioTray.Prototype
             _openStationInLibrary = openStationInLibrary ?? throw new ArgumentNullException(nameof(openStationInLibrary));
             _openSite = openSite ?? throw new ArgumentNullException(nameof(openSite));
             InitializeComponent();
-            WindowLayoutManager.Attach(this, "Favorites");
             LoadFavorites();
         }
 

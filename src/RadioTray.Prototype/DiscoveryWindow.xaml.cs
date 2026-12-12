@@ -35,7 +35,6 @@ namespace RadioTray.Prototype
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             _siteId = siteId;
             InitializeComponent();
-            WindowLayoutManager.Attach(this, "Discovery", CandidatesColumn, DiscoveryStreamsColumn, DiscoverySplitter);
             ConfigureFavoriteContextMenus();
             if (!string.IsNullOrWhiteSpace(initialPageUrl)) PageUrlTextBox.Text = initialPageUrl;
             if (_siteId.HasValue)
