@@ -1,0 +1,64 @@
+name: RadioTray Windows build
+
+on:
+  push:
+    branches:
+      - rt-integrated-2026-12-11
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radiotray-windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test and package x64
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout working branch
+        uses: actions/checkout@v4
+
+      - name: Install .NET SDK 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Show build environment
+        shell: pwsh
+        run: |
+          dotnet --info
+          msbuild -version
+
+      - name: Restore solution
+        run: dotnet restore RadioTray.sln
+
+      - name: Run automated tests and build solution
+        run: dotnet test RadioTray.sln --configuration Release --no-restore --logger "console;verbosity=normal"
+
+      - name: Publish RadioTray x64
+        run: dotnet publish src/RadioTray.Prototype/RadioTray.Prototype.csproj --configuration Release --no-restore --output artifacts/RadioTray
+
+      - name: Verify executable and native VLC runtime
+        shell: pwsh
+        run: |
+          $exe = "artifacts/RadioTray/RadioTray.Prototype.exe"
+          if (!(Test-Path $exe)) { throw "EXE not found: $exe" }
+          if (!(Test-Path "artifacts/RadioTray/libvlc")) { throw "LibVLC runtime folder not found" }
+          Get-ChildItem artifacts/RadioTray -Recurse | Select-Object FullName, Length
+          Get-Item $exe | Format-List FullName, Length
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: RadioTray-x64-preview
+          path: artifacts/RadioTray/
+          if-no-files-found: error
+          retention-days: 14
