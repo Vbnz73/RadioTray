@@ -152,7 +152,7 @@ namespace RadioTray.Prototype
 
             var profile = _libraryService.GetOrCreateDefaultProfile();
             _sitesWindow = new SitesWindow(
-                _libraryService, _discoveryService, profile.Id, PlayStreamFromWindow, OpenSiteWindow)
+                _libraryService, profile.Id, OpenSiteWindow)
             {
                 Owner = this
             };

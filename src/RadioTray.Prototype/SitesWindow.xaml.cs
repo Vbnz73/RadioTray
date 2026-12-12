@@ -9,18 +9,13 @@ namespace RadioTray.Prototype
     public partial class SitesWindow : Window
     {
         private readonly RadioLibraryService _libraryService;
-        private readonly StationDiscoveryService _discoveryService;
         private readonly Guid _profileId;
-        private readonly Action<string> _playStream;
         private readonly Action<Site, bool> _openSite;
 
-        public SitesWindow(RadioLibraryService libraryService, StationDiscoveryService discoveryService,
-            Guid profileId, Action<string> playStream, Action<Site, bool> openSite)
+        public SitesWindow(RadioLibraryService libraryService, Guid profileId, Action<Site, bool> openSite)
         {
             _libraryService = libraryService ?? throw new ArgumentNullException(nameof(libraryService));
-            _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
             _profileId = profileId;
-            _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
             _openSite = openSite ?? throw new ArgumentNullException(nameof(openSite));
             InitializeComponent();
             var menu = new System.Windows.Controls.ContextMenu();
