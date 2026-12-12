@@ -66,7 +66,7 @@ namespace RadioTray.Prototype
 
         private static void ApplyToOpenWindows()
         {
-            var app = Application.Current;
+            var app = System.Windows.Application.Current;
             if (app == null) return;
             foreach (Window window in app.Windows) ApplyWindowTitleBar(window);
         }
@@ -110,7 +110,7 @@ namespace RadioTray.Prototype
 
         private static void Set(string key, string value)
         {
-            Application.Current.Resources[key] =
+            System.Windows.Application.Current.Resources[key] =
                 new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
         }
     }
