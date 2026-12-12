@@ -98,7 +98,7 @@
         <DockPanel Grid.Row="4">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Left">
                 <TextBlock x:Name="InfoTextBlock" Text="Выберите станцию и поток." VerticalAlignment="Center"
-                           Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" MaxWidth="220" Margin="0,0,14,0"/>
+                           Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" MaxWidth="150" Margin="0,0,14,0"/>
                 <TextBlock Text="Жанр" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,7,0"/>
                 <ComboBox x:Name="GenreComboBox" Width="155" IsEditable="True"
                           ToolTip="Жанр выбранного потока; назначается отдельной кнопкой"/>
