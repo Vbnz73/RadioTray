@@ -549,8 +549,17 @@ namespace RadioTray.Prototype
 
         private void ShowMainWindow()
         {
-            Show();
-            WindowState = WindowState.Normal;
+            // Если окно было скрыто в трей, возвращаем его. Не сбрасываем
+            // Maximized в Normal: выбор потока из дочернего окна не должен
+            // менять сохранённый пользователем размер главного окна.
+            if (!IsVisible)
+                Show();
+
+            // После сворачивания в трей состояние остаётся Minimized.
+            // Восстанавливаем только действительно свёрнутое окно.
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+
             Activate();
         }
 
