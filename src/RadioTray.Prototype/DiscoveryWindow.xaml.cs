@@ -17,6 +17,8 @@ namespace RadioTray.Prototype
         private readonly RadioLibraryService _libraryService;
         private readonly Guid _profileId;
         private readonly Action<string> _playStream;
+        private readonly Guid? _siteId;
+        private Dictionary<Guid, string> _genreCache;
         private CancellationTokenSource _searchCancellation;
 
         public DiscoveryWindow(
@@ -24,16 +26,21 @@ namespace RadioTray.Prototype
             RadioLibraryService libraryService,
             Guid profileId,
             Action<string> playStream,
-            string initialPageUrl = null)
+            string initialPageUrl = null,
+            Guid? siteId = null)
         {
             _discoveryService = discoveryService ?? throw new ArgumentNullException(nameof(discoveryService));
             _libraryService = libraryService ?? throw new ArgumentNullException(nameof(libraryService));
             _profileId = profileId;
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
+            _siteId = siteId;
             InitializeComponent();
             ConfigureFavoriteContextMenus();
             if (!string.IsNullOrWhiteSpace(initialPageUrl)) PageUrlTextBox.Text = initialPageUrl;
-            GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
+            _genreCache = _libraryService.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
+            GenreComboBox.ItemsSource = _genreCache.Values.OrderBy(name => name).ToList();
+            if (_siteId.HasValue)
+                LoadSavedSiteStations();
         }
 
         private void ConfigureFavoriteContextMenus()
@@ -81,8 +88,12 @@ namespace RadioTray.Prototype
             var searchCancellation = new CancellationTokenSource();
             _searchCancellation = searchCancellation;
             SetSearching(true);
-            CandidatesGrid.ItemsSource = null;
-            StreamsGrid.ItemsSource = null;
+            // Для сайта прежние результаты не очищаем: повторный поиск дополняет сохранённый каталог.
+            if (!_siteId.HasValue)
+            {
+                CandidatesGrid.ItemsSource = null;
+                StreamsGrid.ItemsSource = null;
+            }
             WarningsTextBlock.Text = string.Empty;
             StatusTextBlock.Text = "Анализирую страницу и доступные плейлисты…";
             InfoTextBlock.Text = "Это может занять несколько секунд.";
@@ -97,22 +108,37 @@ namespace RadioTray.Prototype
                 }
                 // Сохраняем найденные станции в библиотеку автоматически, но не добавляем их в избранное.
                 // Пользователь сам выбирает, какие станции и потоки ему нужны в избранном.
-                var savedCount = await Task.Run(() =>
+                var savedStations = await Task.Run(() =>
                 {
-                    var count = 0;
+                    var saved = new List<Station>();
                     foreach (var candidate in result.Session.Candidates)
                     {
-                        try { _libraryService.AddDiscoveredCandidate(_profileId, candidate, false); count++; }
-                        catch (Exception saveError) { System.Diagnostics.Debug.WriteLine("Не удалось сохранить найденную станцию: " + saveError); }
+                        try
+                        {
+                            var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, false);
+                            if (_siteId.HasValue)
+                            {
+                                var sourceUrl = candidate.Streams
+                                    .Select(stream => stream.FoundOnPageUrl)
+                                    .FirstOrDefault(url => !string.IsNullOrWhiteSpace(url)) ?? uri.AbsoluteUri;
+                                _libraryService.LinkStationToSite(_siteId.Value, station.Id, sourceUrl);
+                            }
+                            saved.Add(station);
+                        }
+                        catch (Exception saveError)
+                        {
+                            System.Diagnostics.Debug.WriteLine("Не удалось сохранить найденную станцию: " + saveError);
+                        }
                     }
-                    return count;
+                    return saved;
                 });
 
-                var rows = result.Session.Candidates
-                    .Select(candidate => new CandidateListItem(candidate))
-                    .ToList();
+                var rows = _siteId.HasValue
+                    ? LoadSavedSiteStations()
+                    : savedStations.Select(station => new CandidateListItem(station)).ToList();
 
-                CandidatesGrid.ItemsSource = rows;
+                if (!_siteId.HasValue)
+                    CandidatesGrid.ItemsSource = rows;
                 if (rows.Count > 0)
                     CandidatesGrid.SelectedIndex = 0;
 
@@ -146,6 +172,24 @@ namespace RadioTray.Prototype
             }
         }
 
+        private List<CandidateListItem> LoadSavedSiteStations()
+        {
+            if (!_siteId.HasValue)
+                return new List<CandidateListItem>();
+
+            var rows = _libraryService.GetStationsForSite(_siteId.Value)
+                .Select(station => new CandidateListItem(station))
+                .ToList();
+            CandidatesGrid.ItemsSource = rows;
+            return rows;
+        }
+
+        // Внешняя команда «Найти станции на сайте» запускает поиск явно.
+        public void StartSearch()
+        {
+            FindButton_Click(this, new RoutedEventArgs());
+        }
+
         private void SetSearching(bool searching)
         {
             FindButton.IsEnabled = !searching;
@@ -160,19 +204,18 @@ namespace RadioTray.Prototype
 
         private void CandidatesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            var candidate = (CandidatesGrid.SelectedItem as CandidateListItem)?.Candidate;
-            StreamsGrid.ItemsSource = candidate == null
+            var station = (CandidatesGrid.SelectedItem as CandidateListItem)?.Station;
+            StreamsGrid.ItemsSource = station == null
                 ? null
-                : candidate.Streams
-                    // Сначала показываем прямые аудиопотоки: у некоторых сайтов HLS-ссылка
-                    // в каталоге устарела, а AAC/MP3-вариант рядом продолжает работать.
+                : station.Streams
                     .OrderBy(stream => stream.Format == StreamFormat.DirectAudio ? 0 : 1)
-                    .Select(stream => new StreamListItem(stream))
+                    .Select(stream => new StreamListItem(stream, _genreCache))
                     .ToList();
-            GenreComboBox.Text = candidate?.GenreNames.FirstOrDefault() ?? string.Empty;
 
             if (StreamsGrid.Items.Count > 0)
                 StreamsGrid.SelectedIndex = 0;
+
+            GenreComboBox.Text = (StreamsGrid.SelectedItem as StreamListItem)?.GenresText ?? string.Empty;
         }
 
         private void ListenButton_Click(object sender, RoutedEventArgs e)
@@ -188,13 +231,10 @@ namespace RadioTray.Prototype
             _playStream(stream.Url);
         }
 
-        // Двойной щелчок именно по строке потока запускает его сразу,
-        // без необходимости нажимать отдельную кнопку «Слушать поток».
         private void StreamsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
             var clickedRow = ItemsControl.ContainerFromElement(
                 StreamsGrid, e.OriginalSource as DependencyObject) as DataGridRow;
-
             if (clickedRow == null)
                 return;
 
@@ -219,47 +259,43 @@ namespace RadioTray.Prototype
 
         private void SaveSelectedCandidate(bool favorite, bool favoriteStation = false)
         {
-            var candidate = (CandidatesGrid.SelectedItem as CandidateListItem)?.Candidate;
-            if (candidate == null)
+            var station = (CandidatesGrid.SelectedItem as CandidateListItem)?.Station;
+            if (station == null)
             {
-                MessageBox.Show("Сначала выберите найденную станцию.", "RadioTray",
+                MessageBox.Show("Сначала выберите станцию.", "RadioTray",
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
             try
             {
-                var selectedGenre = GenreComboBox.Text.Trim();
-                if (!string.IsNullOrWhiteSpace(selectedGenre) &&
-                    !candidate.GenreNames.Any(name => string.Equals(name, selectedGenre, StringComparison.OrdinalIgnoreCase)))
-                    candidate.GenreNames.Add(selectedGenre);
-
                 var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
                 if (favorite && selectedStream == null)
                     throw new InvalidOperationException("Сначала выберите конкретный поток для избранного.");
 
-                // Сохраняем найденную станцию и её потоки. В избранное добавляем только выбранный поток.
-                var station = _libraryService.AddDiscoveredCandidate(_profileId, candidate, false);
-                if (favoriteStation) _libraryService.SetFavorite(_profileId, station.Id, true);
+                if (!string.IsNullOrWhiteSpace(GenreComboBox.Text) && selectedStream != null)
+                    _libraryService.AddGenreToStream(selectedStream.Id, GenreComboBox.Text.Trim());
+
+                if (favoriteStation)
+                    _libraryService.SetFavorite(_profileId, station.Id, true);
+
                 if (favorite && selectedStream != null)
-                {
-                    var savedStream = station.Streams.FirstOrDefault(item => string.Equals(item.Url, selectedStream.Url, StringComparison.Ordinal));
-                    if (savedStream == null) throw new InvalidOperationException("\u0412\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0439 \u043f\u043e\u0442\u043e\u043a \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d \u0432 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u043e\u0439 \u0441\u0442\u0430\u043d\u0446\u0438\u0438.");
-                    _libraryService.SetStreamFavorite(_profileId, savedStream.Id, true);
-                }
-                var savedGenre = GenreComboBox.Text;
-                GenreComboBox.ItemsSource = _libraryService.GetGenres().Select(genre => genre.Name).ToList();
-                GenreComboBox.Text = savedGenre;
+                    _libraryService.SetStreamFavorite(_profileId, selectedStream.Id, true);
+
+                _genreCache = _libraryService.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
+                GenreComboBox.ItemsSource = _genreCache.Values.OrderBy(name => name).ToList();
+                if (_siteId.HasValue)
+                    LoadSavedSiteStations();
                 StatusTextBlock.Text = favoriteStation
-                    ? "\u0421\u0442\u0430\u043d\u0446\u0438\u044f \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u0441\u0442\u0430\u043d\u0446\u0438\u0438."
+                    ? "Станция «" + station.Name + "» добавлена в избранные станции."
                     : favorite
-                        ? "\u041f\u043e\u0442\u043e\u043a \u0441\u0442\u0430\u043d\u0446\u0438\u0438 \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d \u0432 \u0438\u0437\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u043f\u043e\u0442\u043e\u043a\u0438."
-                        : "\u0421\u0442\u0430\u043d\u0446\u0438\u044f \u00ab" + station.Name + "\u00bb \u0434\u043e\u0431\u0430\u0432\u043b\u0435\u043d\u0430 \u0432 \u0431\u0438\u0431\u043b\u0438\u043e\u0442\u0435\u043a\u0443.";
-                InfoTextBlock.Text = "Можно продолжить поиск или закрыть это окно.";
+                        ? "Поток станции «" + station.Name + "» добавлен в избранные потоки."
+                        : "Станция «" + station.Name + "» уже сохранена в библиотеке.";
+                InfoTextBlock.Text = "Результаты сохранены. Можно продолжить поиск или закрыть окно.";
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Не удалось сохранить станцию.\n\n" + ex.Message,
+                MessageBox.Show("Не удалось сохранить выбранную запись.\n\n" + ex.Message,
                     "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -273,36 +309,38 @@ namespace RadioTray.Prototype
 
         private sealed class CandidateListItem
         {
-            public CandidateListItem(StationCandidate candidate)
+            public CandidateListItem(Station station)
             {
-                Candidate = candidate;
-                Name = candidate.Name;
-                StreamCount = candidate.Streams.Count;
-                GenresText = candidate.GenreNames.Count == 0 ? "Не определён" : string.Join(", ", candidate.GenreNames);
+                Station = station;
+                Name = station.Name;
+                StreamCount = station.Streams.Count;
             }
 
-            public StationCandidate Candidate { get; }
+            public Station Station { get; }
             public string Name { get; }
             public int StreamCount { get; }
-            public string GenresText { get; }
         }
 
         private sealed class StreamListItem
         {
-            public StreamListItem(StreamCandidate stream)
+            public StreamListItem(StreamEndpoint stream, IDictionary<Guid, string> genres)
             {
                 Stream = stream;
-                Name = string.IsNullOrWhiteSpace(stream.Label) ? "Без названия" : stream.Label;
+                Name = string.IsNullOrWhiteSpace(stream.DisplayName) ? "Без названия" : stream.DisplayName;
                 Url = stream.Url;
                 FormatText = stream.Format.ToString();
                 BitrateText = stream.BitrateKbps.HasValue ? stream.BitrateKbps.Value + " кбит/с" : "неизвестно";
+                GenresText = string.Join(", ", stream.GenreIds.Where(genres.ContainsKey).Select(id => genres[id]));
+                if (string.IsNullOrWhiteSpace(GenresText))
+                    GenresText = "Не указан";
             }
 
-            public StreamCandidate Stream { get; }
+            public StreamEndpoint Stream { get; }
             public string Name { get; }
             public string Url { get; }
             public string FormatText { get; }
             public string BitrateText { get; }
+            public string GenresText { get; }
         }
     }
 }
