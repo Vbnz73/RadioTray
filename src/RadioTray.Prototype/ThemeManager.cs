@@ -48,10 +48,6 @@ namespace RadioTray.Prototype
             if (!_windowHookInstalled)
             {
                 // Подхватываем также дочерние окна, созданные после запуска.
-                // Initialized происходит до создания HWND. Здесь успеваем подписаться
-                // на SourceInitialized и задать цвет заголовка до первого показа окна.
-                EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.InitializedEvent,
-                    new RoutedEventHandler(Window_Initialized), true);
                 EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                     new RoutedEventHandler(Window_Loaded), true);
                 _windowHookInstalled = true;
@@ -72,22 +68,6 @@ namespace RadioTray.Prototype
                 File.WriteAllText(SettingsPath, IsDark ? "moss" : "light");
             }
             catch { /* Ошибка записи темы не должна мешать работе плеера. */ }
-        }
-
-        private static void Window_Initialized(object sender, EventArgs e)
-        {
-            var window = sender as Window;
-            if (window == null) return;
-            // SourceInitialized — самый ранний надёжный момент, когда HWND уже существует.
-            window.SourceInitialized -= Window_SourceInitialized;
-            window.SourceInitialized += Window_SourceInitialized;
-            HookWindow(window);
-        }
-
-        private static void Window_SourceInitialized(object sender, EventArgs e)
-        {
-            var window = sender as Window;
-            if (window != null) ApplyWindowTitleBar(window);
         }
 
         private static void Window_Loaded(object sender, RoutedEventArgs e)
@@ -118,13 +98,21 @@ namespace RadioTray.Prototype
                 window.Activated += Window_FocusChanged;
                 window.Deactivated += Window_FocusChanged;
                 window.Closed += Window_Closed;
-                window.SourceInitialized += Window_SourceInitialized;
+                window.ContentRendered += Window_ContentRendered;
             }
             ApplyWindowTitleBar(window);
         }
 
         private static void Window_FocusChanged(object sender, EventArgs e)
         {
+            var window = sender as Window;
+            if (window != null) ApplyWindowTitleBar(window);
+        }
+
+        private static void Window_ContentRendered(object sender, EventArgs e)
+        {
+            // ContentRendered вызывается после первой отрисовки клиентской области.
+            // Повторное применение здесь исправляет белый заголовок при первом открытии.
             var window = sender as Window;
             if (window != null) ApplyWindowTitleBar(window);
         }
@@ -136,7 +124,7 @@ namespace RadioTray.Prototype
             window.Activated -= Window_FocusChanged;
             window.Deactivated -= Window_FocusChanged;
             window.Closed -= Window_Closed;
-            window.SourceInitialized -= Window_SourceInitialized;
+            window.ContentRendered -= Window_ContentRendered;
             HookedWindows.Remove(window);
         }
 
