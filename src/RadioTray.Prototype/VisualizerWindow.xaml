@@ -24,7 +24,7 @@
                        Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
             <ComboBox x:Name="ModeComboBox" Width="190" Height="30"
                       SelectedIndex="0" HorizontalAlignment="Right"
-                      Background="#172033" Foreground="#E8ECF8"
+                      Background="{DynamicResource SurfaceBackground}" Foreground="{DynamicResource TextPrimary}"
                       SelectionChanged="ModeComboBox_SelectionChanged">
                 <ComboBoxItem Content="Спектр"/>
                 <ComboBoxItem Content="Зеркальный спектр"/>
