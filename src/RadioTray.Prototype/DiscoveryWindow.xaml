@@ -101,7 +101,8 @@
                            Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" MaxWidth="220" Margin="0,0,14,0"/>
                 <TextBlock Text="Жанр" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" Margin="0,0,7,0"/>
                 <ComboBox x:Name="GenreComboBox" Width="155" IsEditable="True"
-                          ToolTip="Можно выбрать жанр или ввести свой"/>
+                          ToolTip="Жанр выбранного потока; назначается отдельной кнопкой"/>
+                <Button Content="Назначить жанр потоку" Click="AssignGenreButton_Click" Padding="10,6" Margin="0,0,10,0"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button Content="Слушать поток" Background="{DynamicResource Accent}" Foreground="White"

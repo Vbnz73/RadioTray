@@ -264,6 +264,70 @@ namespace RadioTray.Prototype
             SaveSelectedCandidate(true);
         }
 
+        private void AssignGenreButton_Click(object sender, RoutedEventArgs e)
+        {
+            var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+            if (selectedStream == null)
+            {
+                MessageBox.Show("Сначала выберите поток.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var genreNames = (GenreComboBox.Text ?? string.Empty)
+                .Split(new[] { ',', ';', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(name => name.Trim())
+                .Where(name => name.Length > 0)
+                .Distinct(StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            if (genreNames.Count == 0)
+            {
+                MessageBox.Show("Введите или выберите жанр.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            try
+            {
+                var stationId = selectedStream.StationId;
+                var streamId = selectedStream.Id;
+                foreach (var genreName in genreNames)
+                    _libraryService.AddGenreToStream(streamId, genreName);
+
+                _genreCache = _libraryService.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
+                GenreComboBox.ItemsSource = _genreCache.Values.OrderBy(name => name).ToList();
+
+                List<CandidateListItem> rows;
+                if (_siteId.HasValue)
+                {
+                    rows = LoadSavedSiteStations();
+                }
+                else
+                {
+                    rows = CandidatesGrid.ItemsSource as List<CandidateListItem> ?? new List<CandidateListItem>();
+                    var refreshedStation = _libraryService.GetAllStations().FirstOrDefault(item => item.Id == stationId);
+                    var index = rows.FindIndex(item => item.Station.Id == stationId);
+                    if (refreshedStation != null && index >= 0)
+                        rows[index] = new CandidateListItem(refreshedStation);
+                    CandidatesGrid.ItemsSource = null;
+                    CandidatesGrid.ItemsSource = rows;
+                }
+
+                var selectedRow = rows.FirstOrDefault(item => item.Station.Id == stationId);
+                if (selectedRow != null)
+                {
+                    CandidatesGrid.SelectedItem = selectedRow;
+                    StreamsGrid.SelectedItem = (StreamsGrid.ItemsSource as List<StreamListItem>)?
+                        .FirstOrDefault(item => item.Stream.Id == streamId);
+                }
+
+                InfoTextBlock.Text = "Жанр назначен выбранному потоку.";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось назначить жанр потоку.\n\n" + ex.Message,
+                    "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
         private void SaveSelectedCandidate(bool favorite, bool favoriteStation = false)
         {
             var station = (CandidatesGrid.SelectedItem as CandidateListItem)?.Station;
@@ -279,9 +343,6 @@ namespace RadioTray.Prototype
                 var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
                 if (favorite && selectedStream == null)
                     throw new InvalidOperationException("Сначала выберите конкретный поток для избранного.");
-
-                if (!string.IsNullOrWhiteSpace(GenreComboBox.Text) && selectedStream != null)
-                    _libraryService.AddGenreToStream(selectedStream.Id, GenreComboBox.Text.Trim());
 
                 if (favoriteStation)
                     _libraryService.SetFavorite(_profileId, station.Id, true);
