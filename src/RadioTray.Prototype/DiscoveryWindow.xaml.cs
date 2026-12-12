@@ -340,7 +340,18 @@ namespace RadioTray.Prototype
                     throw new InvalidOperationException("Сначала выберите конкретный поток для избранного.");
 
                 if (favoriteStation)
+                {
+                    var preference = _libraryService.GetStationPreference(_profileId, station.Id);
+                    if (preference?.IsFavorite == true)
+                    {
+                        MessageBox.Show(
+                            "Станция «" + station.Name + "» уже находится в избранном.",
+                            "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
+
                     _libraryService.SetFavorite(_profileId, station.Id, true);
+                }
 
                 if (favorite && selectedStream != null)
                     _libraryService.SetStreamFavorite(_profileId, selectedStream.Id, true);
