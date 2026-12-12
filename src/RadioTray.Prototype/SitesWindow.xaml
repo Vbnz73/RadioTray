@@ -46,7 +46,7 @@
                 <Button x:Name="FavoriteSiteButton" Content="Добавить в избранное" Click="AddSiteFavoriteButton_Click"/>
                 <Button Content="Удалить" Click="DeleteSiteButton_Click"/>
                 <Button Content="Открыть сайт" Click="OpenSiteButton_Click" Margin="0"
-                        Background="{DynamicResource Accent}" Foreground="White" BorderThickness="0"/>
+                        Background="{DynamicResource Accent}" Foreground="{DynamicResource AccentForeground}" BorderThickness="0"/>
             </StackPanel>
         </DockPanel>
     </Grid>
