@@ -80,7 +80,8 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="★" Binding="{Binding FavoriteMark}" Width="42"/>
                             <DataGridTextColumn Header="Станция" Binding="{Binding Name}" Width="2*"/>
-                            <DataGridTextColumn Header="Источник" Binding="{Binding SourceText}" Width="1.5*"/>
+                            <DataGridTextColumn Header="Источник" Binding="{Binding SourceText}" Width="1.3*"/>
+                            <DataGridTextColumn Header="Официальный сайт" Binding="{Binding WebsiteUrl}" Width="1.4*"/>
                             <DataGridTextColumn Header="Потоки" Binding="{Binding StreamCount}" Width="65"/>
                         </DataGrid.Columns>
                     </DataGrid>

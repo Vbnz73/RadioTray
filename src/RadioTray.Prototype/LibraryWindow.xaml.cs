@@ -92,6 +92,7 @@ namespace RadioTray.Prototype
                     SourceText = string.Join(", ", station.Sources
                         .Select(source => Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var sourceUri) ? sourceUri.Host : source.PageUrl)
                         .Distinct(StringComparer.OrdinalIgnoreCase)),
+                    WebsiteUrl = station.WebsiteUrl ?? string.Empty,
                     StreamCount = station.Streams.Count,
                     IsFavorite = preference?.IsFavorite ?? false,
                     FavoriteMark = preference?.IsFavorite == true ? "★" : "☆",
@@ -435,6 +436,7 @@ namespace RadioTray.Prototype
             public Station Station { get; set; } = null!;
             public string Name { get; set; } = string.Empty;
             public string SourceText { get; set; } = string.Empty;
+            public string WebsiteUrl { get; set; } = string.Empty;
             public int StreamCount { get; set; }
             public bool IsFavorite { get; set; }
             public string FavoriteMark { get; set; } = string.Empty;

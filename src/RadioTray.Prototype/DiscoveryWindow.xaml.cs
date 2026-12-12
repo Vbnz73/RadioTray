@@ -37,6 +37,8 @@ namespace RadioTray.Prototype
             InitializeComponent();
             ConfigureFavoriteContextMenus();
             if (!string.IsNullOrWhiteSpace(initialPageUrl)) PageUrlTextBox.Text = initialPageUrl;
+            if (_siteId.HasValue)
+                PageUrlTextBox.IsReadOnly = true;
             _genreCache = _libraryService.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
             GenreComboBox.ItemsSource = _genreCache.Values.OrderBy(name => name).ToList();
             if (_siteId.HasValue)

@@ -41,7 +41,6 @@ namespace RadioTray.Prototype
         private void RefreshSites()
         {
             var previouslySelectedId = SelectedSite?.Site.Id;
-            var stations = _libraryService.GetAllStations();
             var rows = _libraryService.GetSites().Select(site => new SiteRow
             {
                 Site = site,
@@ -49,13 +48,8 @@ namespace RadioTray.Prototype
                 CanonicalUrl = site.CanonicalUrl,
                 IsFavorite = _libraryService.IsSiteFavorite(_profileId, site.Id),
                 FavoriteMark = _libraryService.IsSiteFavorite(_profileId, site.Id) ? "★" : string.Empty,
-                StationCount = stations.Count(station =>
-                    station.Sources.Any(source => Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var page) &&
-                        Uri.TryCreate(site.CanonicalUrl, UriKind.Absolute, out var root) &&
-                        string.Equals(page.Host, root.Host, StringComparison.OrdinalIgnoreCase)) ||
-                    (Uri.TryCreate(station.WebsiteUrl, UriKind.Absolute, out var website) &&
-                     Uri.TryCreate(site.CanonicalUrl, UriKind.Absolute, out var siteUri) &&
-                     string.Equals(website.Host, siteUri.Host, StringComparison.OrdinalIgnoreCase)))
+                // Считаем только станции, найденные на этом сайте; официальный сайт станции не подменяет источник.
+                StationCount = _libraryService.GetStationsForSite(site.Id).Count
             }).ToList();
             SitesGrid.ItemsSource = rows;
             SitesGrid.SelectedItem = rows.FirstOrDefault(row => previouslySelectedId.HasValue && row.Site.Id == previouslySelectedId.Value);
