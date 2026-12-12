@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -15,9 +16,19 @@ namespace RadioTray.Prototype
             "RadioTray", "theme.txt");
 
         private static bool _windowHookInstalled;
+        private static readonly HashSet<Window> HookedWindows = new HashSet<Window>();
         public static bool IsDark { get; private set; } = true;
         private const int DwmwaUseImmersiveDarkMode = 20;
         private const int DwmwaUseImmersiveDarkModeLegacy = 19;
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoZOrder = 0x0004;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpFrameChanged = 0x0020;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(
@@ -61,14 +72,44 @@ namespace RadioTray.Prototype
         private static void Window_Loaded(object sender, RoutedEventArgs e)
         {
             var window = sender as Window;
-            if (window != null) ApplyWindowTitleBar(window);
+            if (window != null) HookWindow(window);
         }
 
         private static void ApplyToOpenWindows()
         {
             var app = System.Windows.Application.Current;
             if (app == null) return;
-            foreach (Window window in app.Windows) ApplyWindowTitleBar(window);
+            foreach (Window window in app.Windows) HookWindow(window);
+        }
+
+        private static void HookWindow(Window window)
+        {
+            if (window == null) return;
+            if (HookedWindows.Add(window))
+            {
+                // Windows 10 может обновить системный заголовок только при смене фокуса.
+                // Повторно применяем режим при активации и деактивации каждого окна.
+                window.Activated += Window_FocusChanged;
+                window.Deactivated += Window_FocusChanged;
+                window.Closed += Window_Closed;
+            }
+            ApplyWindowTitleBar(window);
+        }
+
+        private static void Window_FocusChanged(object sender, EventArgs e)
+        {
+            var window = sender as Window;
+            if (window != null) ApplyWindowTitleBar(window);
+        }
+
+        private static void Window_Closed(object sender, EventArgs e)
+        {
+            var window = sender as Window;
+            if (window == null) return;
+            window.Activated -= Window_FocusChanged;
+            window.Deactivated -= Window_FocusChanged;
+            window.Closed -= Window_Closed;
+            HookedWindows.Remove(window);
         }
 
         private static void ApplyWindowTitleBar(Window window)
@@ -83,6 +124,11 @@ namespace RadioTray.Prototype
                 if (result != 0)
                     DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeLegacy,
                         ref enabled, sizeof(int));
+
+                // Просим DWM немедленно пересобрать non-client area, не меняя
+                // положение, размер и Z-порядок окна.
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
             }
             catch
             {
