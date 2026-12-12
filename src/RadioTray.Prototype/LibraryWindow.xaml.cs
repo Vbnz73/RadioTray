@@ -77,13 +77,8 @@ namespace RadioTray.Prototype
 
             foreach (var station in _service.GetStations(profile.Id, favoritesOnly, includeHidden))
             {
-                var genreNames = station.GenreIds
-                    .Where(genres.ContainsKey)
-                    .Select(id => genres[id])
-                    .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
-                    .ToList();
-
-                if (genreFilter?.Id.HasValue == true && !station.GenreIds.Contains(genreFilter.Id.Value))
+                if (genreFilter?.Id.HasValue == true &&
+                    !station.Streams.Any(stream => stream.GenreIds.Contains(genreFilter.Id.Value)))
                     continue;
 
                 if (!string.IsNullOrWhiteSpace(search) &&
@@ -96,10 +91,12 @@ namespace RadioTray.Prototype
                 {
                     Station = station,
                     Name = station.Name,
-                    GenresText = genreNames.Count == 0 ? "Не указан" : string.Join(", ", genreNames),
+                    SourceText = string.Join(", ", station.Sources
+                        .Select(source => Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var sourceUri) ? sourceUri.Host : source.PageUrl)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)),
                     StreamCount = station.Streams.Count,
                     IsFavorite = preference?.IsFavorite ?? false,
-                    FavoriteText = preference?.IsFavorite == true ? "Да" : "—",
+                    FavoriteMark = preference?.IsFavorite == true ? "★" : "☆",
                     RatingText = preference?.Rating?.ToString() ?? "—",
                     IsHidden = preference?.IsHidden ?? false
                 });
@@ -134,9 +131,10 @@ namespace RadioTray.Prototype
             var profile = SelectedProfile;
             var preference = profile == null ? null : _service.GetStationPreference(profile.Id, selected.Station.Id);
             var genres = _service.GetGenres();
-            GenreAssignComboBox.Text = string.Join(", ", genres
-                .Where(genre => selected.Station.GenreIds.Contains(genre.Id))
-                .Select(genre => genre.Name));
+            var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+            GenreAssignComboBox.Text = selectedStream == null
+                ? string.Empty
+                : string.Join(", ", genres.Where(genre => selectedStream.GenreIds.Contains(genre.Id)).Select(genre => genre.Name));
             RatingComboBox.SelectedIndex = preference?.Rating ?? 0;
         }
 
@@ -209,9 +207,10 @@ namespace RadioTray.Prototype
         private void StationsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             var station = SelectedStation?.Station;
+            var genres = _service.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
             StreamsGrid.ItemsSource = station == null
                 ? null
-                : station.Streams.Select(stream => new StreamListItem(stream)).ToList();
+                : station.Streams.Select(stream => new StreamListItem(stream, genres)).ToList();
             if (StreamsGrid.Items.Count > 0)
                 StreamsGrid.SelectedIndex = 0;
             UpdateSelectionActions();
@@ -220,15 +219,16 @@ namespace RadioTray.Prototype
         private void AssignGenreButton_Click(object sender, RoutedEventArgs e)
         {
             var selected = SelectedStation;
+            var selectedStream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
             var genreNames = (GenreAssignComboBox.Text ?? string.Empty)
                 .Split(new[] { ',', ';', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(name => name.Trim())
                 .Where(name => name.Length > 0)
                 .Distinct(StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
-            if (selected == null)
+            if (selected == null || selectedStream == null)
             {
-                MessageBox.Show("Сначала выберите станцию.", "RadioTray",
+                MessageBox.Show("Сначала выберите конкретный поток в правой таблице.", "RadioTray",
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -243,7 +243,7 @@ namespace RadioTray.Prototype
             {
                 var stationId = selected.Station.Id;
                 foreach (var genreName in genreNames)
-                    _service.AddGenreToStation(stationId, genreName);
+                    _service.AddGenreToStream(selectedStream.Id, genreName);
                 _loading = true;
                 ReloadGenres();
                 _loading = false;
@@ -251,8 +251,10 @@ namespace RadioTray.Prototype
 
                 var rows = StationsGrid.ItemsSource as List<StationListItem>;
                 StationsGrid.SelectedItem = rows?.FirstOrDefault(row => row.Station.Id == stationId);
+                var streamRows = StreamsGrid.ItemsSource as List<StreamListItem>;
+                StreamsGrid.SelectedItem = streamRows?.FirstOrDefault(row => row.Stream.Id == selectedStream.Id);
                 GenreAssignComboBox.Text = string.Join(", ", genreNames);
-                InfoTextBlock.Text = "Назначено жанров: " + genreNames.Count + ".";
+                InfoTextBlock.Text = "Жанров назначено выбранному потоку: " + genreNames.Count + ".";
             }
             catch (Exception ex)
             {
@@ -260,6 +262,15 @@ namespace RadioTray.Prototype
                 MessageBox.Show("Не удалось назначить жанр.\n\n" + ex.Message,
                     "RadioTray", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+        }
+
+        private void StreamsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            var stream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
+            var genres = _service.GetGenres();
+            GenreAssignComboBox.Text = stream == null
+                ? string.Empty
+                : string.Join(", ", genres.Where(genre => stream.GenreIds.Contains(genre.Id)).Select(genre => genre.Name));
         }
 
         private void StreamsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -395,28 +406,32 @@ namespace RadioTray.Prototype
 
         private sealed class StreamListItem
         {
-            public StreamListItem(StreamEndpoint stream)
+            public StreamListItem(StreamEndpoint stream, IDictionary<Guid, string> genres)
             {
                 Stream = stream;
                 Url = stream.Url;
                 FormatText = stream.Format.ToString();
                 BitrateText = stream.BitrateKbps.HasValue ? stream.BitrateKbps.Value + " кбит/с" : "неизвестно";
+                GenresText = string.Join(", ", stream.GenreIds.Where(genres.ContainsKey).Select(id => genres[id]));
+                if (string.IsNullOrWhiteSpace(GenresText))
+                    GenresText = "Не указан";
             }
 
             public StreamEndpoint Stream { get; }
             public string Url { get; }
             public string FormatText { get; }
             public string BitrateText { get; }
+            public string GenresText { get; }
         }
 
         private sealed class StationListItem
         {
             public Station Station { get; set; } = null!;
             public string Name { get; set; } = string.Empty;
-            public string GenresText { get; set; } = string.Empty;
+            public string SourceText { get; set; } = string.Empty;
             public int StreamCount { get; set; }
             public bool IsFavorite { get; set; }
-            public string FavoriteText { get; set; } = string.Empty;
+            public string FavoriteMark { get; set; } = string.Empty;
             public string RatingText { get; set; } = string.Empty;
             public bool IsHidden { get; set; }
         }

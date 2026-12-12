@@ -78,8 +78,9 @@
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0" RowBackground="{DynamicResource SurfaceBackground}"
                               AlternatingRowBackground="{DynamicResource GridAlternate}" SelectionChanged="StationsGrid_SelectionChanged" PreviewMouseRightButtonDown="StationsGrid_PreviewMouseRightButtonDown">
                         <DataGrid.Columns>
+                            <DataGridTextColumn Header="★" Binding="{Binding FavoriteMark}" Width="42"/>
                             <DataGridTextColumn Header="Станция" Binding="{Binding Name}" Width="2*"/>
-                            <DataGridTextColumn Header="Жанры" Binding="{Binding GenresText}" Width="1.5*"/>
+                            <DataGridTextColumn Header="Источник" Binding="{Binding SourceText}" Width="1.5*"/>
                             <DataGridTextColumn Header="Потоки" Binding="{Binding StreamCount}" Width="65"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -91,6 +92,7 @@
                                DockPanel.Dock="Top" Margin="2,0,0,9"/>
                     <DataGrid x:Name="StreamsGrid" AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow"
+                              SelectionChanged="StreamsGrid_SelectionChanged"
                               HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               Background="{DynamicResource SurfaceBackground}" BorderThickness="0"
                               MouseDoubleClick="StreamsGrid_MouseDoubleClick" PreviewMouseRightButtonDown="StreamsGrid_PreviewMouseRightButtonDown"
@@ -98,6 +100,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Формат" Binding="{Binding FormatText}" Width="80"/>
                             <DataGridTextColumn Header="Качество" Binding="{Binding BitrateText}" Width="80"/>
+                            <DataGridTextColumn Header="Жанр" Binding="{Binding GenresText}" Width="130"/>
                             <DataGridTextColumn Header="Адрес" Binding="{Binding Url}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>

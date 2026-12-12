@@ -22,6 +22,9 @@ namespace RadioTray.Application
         public IList<ListenerProfile> GetProfiles() => _repository.GetProfiles();
         public IList<Genre> GetGenres() => _repository.GetGenres();
         public IList<Site> GetSites() => _repository.GetSites();
+        public IList<Station> GetStationsForSite(Guid siteId) => _repository.GetStationsForSite(siteId);
+        public void LinkStationToSite(Guid siteId, Guid stationId, string sourcePageUrl) =>
+            _repository.LinkStationToSite(siteId, stationId, sourcePageUrl);
         public void SaveSite(Site site) => _repository.SaveSite(site);
         public void DeleteSite(Guid siteId) => _repository.DeleteSite(siteId);
         public void DeleteStation(Guid stationId) => _repository.DeleteStation(stationId);
@@ -262,6 +265,28 @@ namespace RadioTray.Application
             }
 
             station.GenreIds.Add(genre.Id);
+            _repository.SaveStation(station);
+        }
+
+        public void AddGenreToStream(Guid streamId, string genreName)
+        {
+            if (string.IsNullOrWhiteSpace(genreName))
+                throw new ArgumentException("Укажите название жанра.", nameof(genreName));
+
+            var station = _repository.GetAllStations()
+                .FirstOrDefault(item => item.Streams.Any(stream => stream.Id == streamId));
+            if (station == null)
+                throw new InvalidOperationException("Поток не найден.");
+
+            var stream = station.Streams.First(item => item.Id == streamId);
+            var genre = _repository.FindGenreByName(genreName);
+            if (genre == null)
+            {
+                genre = new Genre { Name = genreName.Trim() };
+                _repository.SaveGenre(genre);
+            }
+
+            stream.GenreIds.Add(genre.Id);
             _repository.SaveStation(station);
         }
 

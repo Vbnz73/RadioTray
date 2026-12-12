@@ -402,6 +402,50 @@ WHERE f.profile_id = $profile ORDER BY f.sort_order, f.added_at_utc;";
             return sites;
         }
 
+        public void LinkStationToSite(Guid siteId, Guid stationId, string sourcePageUrl)
+        {
+            using (var connection = _database.OpenConnection())
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = @"
+INSERT INTO site_stations(site_id, station_id, source_page_url)
+VALUES ($site, $station, $source)
+ON CONFLICT(site_id, station_id) DO UPDATE SET
+    source_page_url = COALESCE(excluded.source_page_url, site_stations.source_page_url);";
+                Add(command, "$site", SiteId(siteId));
+                Add(command, "$station", Id(stationId));
+                Add(command, "$source", string.IsNullOrWhiteSpace(sourcePageUrl) ? null : sourcePageUrl);
+                command.ExecuteNonQuery();
+            }
+        }
+
+        public IList<Station> GetStationsForSite(Guid siteId)
+        {
+            var stations = new List<Station>();
+            using (var connection = _database.OpenConnection())
+            {
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = @"
+SELECT s.id, s.broadcaster_id, s.name, s.description, s.country_code,
+       s.language_code, s.website_url, s.logo_url
+FROM site_stations ss
+JOIN stations s ON s.id = ss.station_id
+WHERE ss.site_id = $site
+ORDER BY s.name COLLATE NOCASE;";
+                    Add(command, "$site", SiteId(siteId));
+                    using (var reader = command.ExecuteReader())
+                        while (reader.Read())
+                            stations.Add(ReadStation(reader));
+                }
+
+                foreach (var station in stations)
+                    LoadStationDetails(connection, station);
+            }
+
+            return stations;
+        }
+
         public void SaveStationPreference(ProfileStationPreference preference)
         {
             if (preference == null) throw new ArgumentNullException(nameof(preference));
