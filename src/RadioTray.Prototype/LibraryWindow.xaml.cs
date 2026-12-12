@@ -71,8 +71,6 @@ namespace RadioTray.Prototype
             var includeHidden = IncludeHiddenCheckBox.IsChecked == true;
             var search = SearchTextBox.Text?.Trim() ?? string.Empty;
             var genreFilter = GenreFilterComboBox.SelectedItem as GenreFilterItem;
-            var genres = _service.GetGenres().ToDictionary(genre => genre.Id, genre => genre.Name);
-
             var rows = new List<StationListItem>();
 
             foreach (var station in _service.GetStations(profile.Id, favoritesOnly, includeHidden))
