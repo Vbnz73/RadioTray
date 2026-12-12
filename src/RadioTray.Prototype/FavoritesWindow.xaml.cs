@@ -71,11 +71,24 @@ namespace RadioTray.Prototype
         private void ApplyFilter()
         {
             var query = (SearchTextBox.Text ?? string.Empty).Trim();
-            var rows = string.IsNullOrEmpty(query) ? _allRows : _allRows.Where(row =>
+
+            var streamRows = string.IsNullOrEmpty(query) ? _allRows : _allRows.Where(row =>
                 row.DisplayName.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
                 row.StationName.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
-            FavoritesGrid.ItemsSource = rows;
-            InfoText.Text = "Потоков: " + rows.Count + " (всего в избранном: " + _allRows.Count + ")";
+            var stationRows = string.IsNullOrEmpty(query) ? _stationRows : _stationRows.Where(row =>
+                row.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                row.WebsiteUrl.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
+            var siteRows = string.IsNullOrEmpty(query) ? _siteRows : _siteRows.Where(row =>
+                row.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                row.CanonicalUrl.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
+
+            FavoritesGrid.ItemsSource = streamRows;
+            FavoriteStationsGrid.ItemsSource = stationRows;
+            FavoriteSitesGrid.ItemsSource = siteRows;
+
+            InfoText.Text = "Потоков: " + streamRows.Count +
+                "; станций: " + stationRows.Count +
+                "; сайтов: " + siteRows.Count + ".";
         }
 
         private void Window_Activated(object sender, EventArgs e) => LoadFavorites();

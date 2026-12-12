@@ -421,6 +421,32 @@ ON CONFLICT(site_id, station_id) DO UPDATE SET
 
         public IList<Station> GetStationsForSite(Guid siteId)
         {
+            // Старые версии сохраняли URL страницы в station_sources, но не заполняли site_stations.
+            // Однократно восстанавливаем связь по точному домену источника, не по официальному сайту станции.
+            var site = GetSites().FirstOrDefault(item => item.Id == siteId);
+            if (site != null && Uri.TryCreate(site.CanonicalUrl, UriKind.Absolute, out var siteUri))
+            {
+                var siteHost = siteUri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+                    ? siteUri.Host.Substring(4)
+                    : siteUri.Host;
+
+                foreach (var station in GetAllStations())
+                {
+                    var matchingSource = station.Sources.FirstOrDefault(source =>
+                    {
+                        if (!Uri.TryCreate(source.PageUrl, UriKind.Absolute, out var sourceUri))
+                            return false;
+                        var sourceHost = sourceUri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+                            ? sourceUri.Host.Substring(4)
+                            : sourceUri.Host;
+                        return string.Equals(siteHost, sourceHost, StringComparison.OrdinalIgnoreCase);
+                    });
+
+                    if (matchingSource != null)
+                        LinkStationToSite(siteId, station.Id, matchingSource.PageUrl);
+                }
+            }
+
             var stations = new List<Station>();
             using (var connection = _database.OpenConnection())
             {
