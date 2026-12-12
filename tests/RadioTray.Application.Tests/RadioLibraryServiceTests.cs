@@ -224,6 +224,39 @@ namespace RadioTray.Application.Tests
         }
 
         [TestMethod]
+        public void StreamGenresAreSavedIndependentlyAndSiteResultsCanBeReloaded()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var site = new Site { Name = "Example Radio", CanonicalUrl = "https://example.test/" };
+                service.SaveSite(site);
+
+                var candidate = CreateCandidate("Example Radio", "https://cdn.example.test/main.mp3");
+                candidate.Streams.Add(new StreamCandidate
+                {
+                    Url = "https://cdn.example.test/dance.mp3",
+                    Format = StreamFormat.DirectAudio,
+                    CheckStatus = StreamCheckStatus.Unknown,
+                    Method = DiscoveryMethod.HtmlAudioElement,
+                    FoundOnPageUrl = "https://example.test/channels"
+                });
+
+                var station = service.AddDiscoveredCandidate(profile.Id, candidate, false);
+                var firstStreamId = station.Streams[0].Id;
+                service.AddGenreToStream(firstStreamId, "Dance");
+
+                var reloaded = service.GetStationsForSite(site.Id).Single();
+                Assert.AreEqual(station.Id, reloaded.Id);
+                Assert.AreEqual(2, reloaded.Streams.Count);
+                Assert.AreEqual(1, reloaded.Streams.Single(stream => stream.Id == firstStreamId).GenreIds.Count);
+                Assert.AreEqual(0, reloaded.Streams.Single(stream => stream.Id != firstStreamId).GenreIds.Count);
+            }
+        }
+
+        [TestMethod]
         public void CandidateWithoutStreamsCannotBeSaved()
         {
             using (var database = new TemporaryDatabase())
