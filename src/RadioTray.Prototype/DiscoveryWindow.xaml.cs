@@ -186,12 +186,6 @@ namespace RadioTray.Prototype
             return rows;
         }
 
-        // Внешняя команда «Найти станции на сайте» запускает поиск явно.
-        public void StartSearch()
-        {
-            FindButton_Click(this, new RoutedEventArgs());
-        }
-
         private void SetSearching(bool searching)
         {
             FindButton.IsEnabled = !searching;
