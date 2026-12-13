@@ -257,6 +257,45 @@ namespace RadioTray.Application.Tests
         }
 
         [TestMethod]
+        public void AddDiscoveredCandidateStoresGenresOnEachStreamNotOnStation()
+        {
+            using (var database = new TemporaryDatabase())
+            {
+                database.Instance.Initialize();
+                var service = new RadioLibraryService(new RadioLibraryRepository(database.Instance));
+                var profile = service.GetOrCreateDefaultProfile();
+                var candidate = new StationCandidate { Name = "DI.FM test channel" };
+                var first = new StreamCandidate
+                {
+                    Url = "https://listen.example.test/ambient.pls",
+                    Label = "Ambient",
+                    Format = StreamFormat.PLS
+                };
+                first.GenreNames.Add("Ambient");
+                var second = new StreamCandidate
+                {
+                    Url = "https://listen.example.test/trance.pls",
+                    Label = "Trance",
+                    Format = StreamFormat.PLS
+                };
+                second.GenreNames.Add("Trance");
+                candidate.Streams.Add(first);
+                candidate.Streams.Add(second);
+
+                var saved = service.AddDiscoveredCandidate(profile.Id, candidate, false);
+
+                Assert.AreEqual(0, saved.GenreIds.Count, "Жанры каналов не должны становиться жанрами станции.");
+                Assert.AreEqual("Ambient", service.GetGenres().Single(g => saved.Streams[0].GenreIds.Contains(g.Id)).Name);
+                Assert.AreEqual("Trance", service.GetGenres().Single(g => saved.Streams[1].GenreIds.Contains(g.Id)).Name);
+
+                var reloaded = service.GetAllStations().Single();
+                Assert.AreEqual(0, reloaded.GenreIds.Count);
+                Assert.AreEqual(1, reloaded.Streams[0].GenreIds.Count);
+                Assert.AreEqual(1, reloaded.Streams[1].GenreIds.Count);
+            }
+        }
+
+        [TestMethod]
         public void CandidateWithoutStreamsCannotBeSaved()
         {
             using (var database = new TemporaryDatabase())

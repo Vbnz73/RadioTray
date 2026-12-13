@@ -51,6 +51,7 @@ namespace RadioTray.Discovery
             _resolvers = resolvers ?? new List<IStreamResolver>
             {
                 new OneFmStreamResolver(),
+                new DiFmStreamResolver(),
                 new TheRadioStreamResolver(),
                 new JsonApiResolver()
             };
@@ -618,7 +619,7 @@ namespace RadioTray.Discovery
                 var nestedPlaylists = new List<StreamCandidate>();
                 foreach (var stream in candidate.Streams)
                 {
-                    if (IsExpandablePlaylist(stream.Format) && playlistDepth < _options.MaxPlaylistDepth)
+                    if (stream.ExpandPlaylist && IsExpandablePlaylist(stream.Format) && playlistDepth < _options.MaxPlaylistDepth)
                         nestedPlaylists.Add(stream);
                     else
                         playable.Streams.Add(stream);

@@ -147,34 +147,48 @@ namespace RadioTray.Application
 
             foreach (var streamCandidate in candidate.Streams)
             {
-                var existingStream = station.Streams.FirstOrDefault(stream =>
-                    string.Equals(stream.Url, streamCandidate.Url, StringComparison.Ordinal));
+                var stream = station.Streams.FirstOrDefault(item =>
+                    string.Equals(item.Url, streamCandidate.Url, StringComparison.Ordinal));
                 var discoveredName = string.IsNullOrWhiteSpace(streamCandidate.Label)
                     ? null
                     : streamCandidate.Label.Trim();
 
-                if (existingStream != null)
+                if (stream == null)
+                {
+                    stream = new StreamEndpoint
+                    {
+                        Url = streamCandidate.Url,
+                        SourceName = discoveredName,
+                        DisplayName = discoveredName ?? string.Empty,
+                        Format = streamCandidate.Format,
+                        Role = station.Streams.Count == 0 ? StreamRole.Primary : StreamRole.Alternate,
+                        LastCheckStatus = streamCandidate.CheckStatus,
+                        MimeType = streamCandidate.MimeType,
+                        Codec = streamCandidate.Codec,
+                        BitrateKbps = streamCandidate.BitrateKbps
+                    };
+                    station.AddStream(stream);
+                }
+                else
                 {
                     // Повторный поиск дополняет пустые имена, но не перезаписывает пользовательское название.
-                    if (string.IsNullOrWhiteSpace(existingStream.SourceName) && discoveredName != null)
-                        existingStream.SourceName = discoveredName;
-                    if (string.IsNullOrWhiteSpace(existingStream.DisplayName) && discoveredName != null)
-                        existingStream.DisplayName = discoveredName;
-                    continue;
+                    if (string.IsNullOrWhiteSpace(stream.SourceName) && discoveredName != null)
+                        stream.SourceName = discoveredName;
+                    if (string.IsNullOrWhiteSpace(stream.DisplayName) && discoveredName != null)
+                        stream.DisplayName = discoveredName;
                 }
 
-                station.AddStream(new StreamEndpoint
+                // Жанр относится к конкретному потоку. Не переносим его в GenreIds станции.
+                foreach (var genreName in streamCandidate.GenreNames.Where(name => !string.IsNullOrWhiteSpace(name)))
                 {
-                    Url = streamCandidate.Url,
-                    SourceName = discoveredName,
-                    DisplayName = discoveredName ?? string.Empty,
-                    Format = streamCandidate.Format,
-                    Role = station.Streams.Count == 0 ? StreamRole.Primary : StreamRole.Alternate,
-                    LastCheckStatus = streamCandidate.CheckStatus,
-                    MimeType = streamCandidate.MimeType,
-                    Codec = streamCandidate.Codec,
-                    BitrateKbps = streamCandidate.BitrateKbps
-                });
+                    var genre = _repository.FindGenreByName(genreName);
+                    if (genre == null)
+                    {
+                        genre = new Genre { Name = genreName.Trim() };
+                        _repository.SaveGenre(genre);
+                    }
+                    stream.GenreIds.Add(genre.Id);
+                }
             }
 
             foreach (var evidence in candidate.Evidence)
