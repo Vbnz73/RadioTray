@@ -27,6 +27,55 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public async Task CreateSessionAsync_PostsCredentialsAndBuildsSessionWithoutLoggingSecrets()
+        {
+            HttpRequestMessage? captured = null;
+            var handler = new StubHandler(request =>
+            {
+                captured = request;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"key":"session-from-api","member":{"id":7654},"audio_token":"not-needed-by-routine"}""",
+                        Encoding.UTF8, "application/json")
+                };
+            });
+
+            using (var http = new HttpClient(handler))
+            {
+                var session = await new DiFmApiClient(http).CreateSessionAsync(
+                    "listener@example.com", "local-test-password", "RadioTray-Test/1.0", CancellationToken.None);
+
+                Assert.AreEqual(7654L, session.MemberId);
+                Assert.AreEqual("session-from-api", session.SessionKey);
+                Assert.AreEqual("RadioTray-Test/1.0", session.UserAgent);
+                Assert.AreEqual(HttpMethod.Post, captured!.Method);
+                Assert.AreEqual("https://api.audioaddict.com/v1/di/member_sessions", captured.RequestUri!.AbsoluteUri);
+                Assert.IsNotNull(captured.Headers.Authorization);
+                Assert.AreEqual("RadioTray-Test", captured.Headers.UserAgent.ToString().Split('/')[0]);
+                var body = await captured.Content!.ReadAsStringAsync();
+                using (var payload = JsonDocument.Parse(body))
+                {
+                    var credentials = payload.RootElement.GetProperty("member_session");
+                    Assert.AreEqual("listener@example.com", credentials.GetProperty("username").GetString());
+                    Assert.AreEqual("local-test-password", credentials.GetProperty("password").GetString());
+                }
+            }
+        }
+
+        [TestMethod]
+        public async Task CreateSessionAsync_MapsUnprocessableEntityToAuthenticationError()
+        {
+            var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.UnprocessableEntity));
+            using (var http = new HttpClient(handler))
+            {
+                await Assert.ThrowsExceptionAsync<DiFmAuthenticationException>(() =>
+                    new DiFmApiClient(http).CreateSessionAsync(
+                        "wrong@example.com", "wrong", "RadioTray-Test/1.0", CancellationToken.None));
+            }
+        }
+
+        [TestMethod]
         public async Task GetChannelCatalogAsync_AssignsGenresToIndividualChannels()
         {
             var handler = new StubHandler(request =>

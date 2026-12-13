@@ -128,6 +128,65 @@ namespace RadioTray.Discovery
             _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         }
 
+        /// <summary>
+        /// Создаёт пользовательскую сессию через AudioAddict member_sessions.
+        /// Пароль передаётся только по HTTPS и не сохраняется; вызывающий код не должен
+        /// записывать его или ответ API в журнал.
+        /// </summary>
+        public async Task<DiFmSession> CreateSessionAsync(
+            string email, string password, string userAgent, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(email))
+                throw new ArgumentException("DI.FM email is required.", nameof(email));
+            if (string.IsNullOrEmpty(password))
+                throw new ArgumentException("DI.FM password is required.", nameof(password));
+            if (string.IsNullOrWhiteSpace(userAgent))
+                throw new ArgumentException("User-Agent is required.", nameof(userAgent));
+
+            // Это публичные идентификаторы приложения-клиента AudioAddict, а не учётные
+            // данные пользователя. Они нужны только для создания member-сессии.
+            const string clientId = "ephemeron";
+            const string clientSecret = "dayeiph0ne@pp";
+            var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(clientId + ":" + clientSecret));
+            var payload = JsonSerializer.Serialize(new
+            {
+                member_session = new { username = email.Trim(), password }
+            });
+
+            using (var request = new HttpRequestMessage(HttpMethod.Post, new Uri(ApiRoot, "member_sessions")))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+                request.Headers.UserAgent.ParseAdd(userAgent);
+                request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+                using (var response = await _http.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
+                {
+                    if (response.StatusCode == System.Net.HttpStatusCode.UnprocessableEntity)
+                        throw new DiFmAuthenticationException("DI.FM не принял логин или пароль.");
+
+                    response.EnsureSuccessStatusCode();
+                    using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var document = await JsonDocument.ParseAsync(
+                        stream, cancellationToken: cancellationToken).ConfigureAwait(false))
+                    {
+                        var root = document.RootElement;
+                        if (!root.TryGetProperty("key", out var keyElement) ||
+                            keyElement.ValueKind != JsonValueKind.String ||
+                            string.IsNullOrWhiteSpace(keyElement.GetString()))
+                            throw new JsonException("DI.FM login response has no session key.");
+
+                        if (!root.TryGetProperty("member", out var member) ||
+                            !member.TryGetProperty("id", out var idElement) ||
+                            !idElement.TryGetInt64(out var memberId) || memberId <= 0)
+                            throw new JsonException("DI.FM login response has no valid member id.");
+
+                        return new DiFmSession(memberId, keyElement.GetString()!, userAgent);
+                    }
+                }
+            }
+        }
+
         public async Task<IReadOnlyList<DiFmChannel>> GetChannelsAsync(CancellationToken cancellationToken)
         {
             using (var response = await _http.GetAsync(
@@ -224,6 +283,11 @@ namespace RadioTray.Discovery
                 }
             }
         }
+    }
+
+    public sealed class DiFmAuthenticationException : Exception
+    {
+        public DiFmAuthenticationException(string message) : base(message) { }
     }
 
     public sealed class DiFmSessionExpiredException : Exception
