@@ -62,5 +62,26 @@ namespace RadioTray.Discovery.Tests
             Assert.IsTrue(fake.RequestedUris.Contains(catalog.AbsoluteUri));
             Assert.IsFalse(fake.RequestedUris.Any(url => url.Contains("ambient.pls")));
         }
+
+        [TestMethod]
+        public async Task Engine_FindsChannelsEvenWhenHomepageCannotBeFetched()
+        {
+            var page = new Uri("https://www.di.fm/");
+            var catalog = new Uri("https://listen.di.fm/public3");
+            var fake = new FakeDiscoveryHttpClient();
+            fake.Add(catalog, "application/json",
+                "[{\\"id\\":1,\\"key\\":\\"ambient\\",\\"name\\":\\"Ambient\\",\\"playlist\\":\\"http://listen.di.fm/public3/ambient.pls\\"}]");
+            fake.FailureFactory = uri => uri == page
+                ? new InvalidOperationException("Homepage is unavailable")
+                : null;
+
+            var result = await new RadioDiscoveryEngine(fake, new DiscoveryOptions { MaxRequests = 2 })
+                .DiscoverAsync(page.AbsoluteUri, CancellationToken.None);
+
+            Assert.AreEqual(1, result.Session.Candidates.Count);
+            Assert.AreEqual("Ambient", result.Session.Candidates[0].Name);
+            Assert.AreEqual(catalog.AbsoluteUri, fake.RequestedUris[0]);
+            Assert.IsTrue(result.Warnings.Any(warning => warning.Contains("Homepage is unavailable")));
+        }
     }
 }
