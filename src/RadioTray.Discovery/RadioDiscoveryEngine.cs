@@ -74,6 +74,25 @@ namespace RadioTray.Discovery
             try
             {
                 var budget = new CrawlBudget(_options.MaxRequests);
+
+                // DI.FM: сначала читаем публичный каталог каналов напрямую.
+                // Главная страница DI.FM может быть динамической или недоступной для
+                // простого HTML-анализатора; обнаружение каналов не должно зависеть от неё.
+                var diFmResolver = _resolvers.OfType<DiFmStreamResolver>()
+                    .FirstOrDefault(resolver => resolver.CanResolve(startUri));
+                if (diFmResolver != null)
+                {
+                    var diFmContext = new StreamResolverContext(startUri, string.Empty, _http,
+                        _options, warnings, budget, new List<Uri>());
+                    var diFmCandidates = await diFmResolver.ResolveAsync(diFmContext, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (diFmCandidates.Count > 0)
+                    {
+                        await ProcessCandidatesAsync(diFmCandidates, session, warnings, budget, 0, 0,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 var startResult = await DiscoverUriAsync(startUri, session, warnings, budget, 0, 0,
                     suppressNoStreamWarning: true, cancellationToken).ConfigureAwait(false);
 
