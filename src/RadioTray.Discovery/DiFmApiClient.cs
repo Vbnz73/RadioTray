@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -162,7 +163,7 @@ namespace RadioTray.Discovery
                 using (var response = await _http.SendAsync(
                     request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
                 {
-                    if (response.StatusCode == System.Net.HttpStatusCode.UnprocessableEntity)
+                    if (response.StatusCode == (System.Net.HttpStatusCode)422)
                         throw new DiFmAuthenticationException("DI.FM не принял логин или пароль.");
 
                     response.EnsureSuccessStatusCode();
