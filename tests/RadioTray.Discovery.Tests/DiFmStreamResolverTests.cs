@@ -70,7 +70,7 @@ namespace RadioTray.Discovery.Tests
             var catalog = new Uri("https://listen.di.fm/public3");
             var fake = new FakeDiscoveryHttpClient();
             fake.Add(catalog, "application/json",
-                "[{\\"id\\":1,\\"key\\":\\"ambient\\",\\"name\\":\\"Ambient\\",\\"playlist\\":\\"http://listen.di.fm/public3/ambient.pls\\"}]");
+                "[{\"id\":1,\"key\":\"ambient\",\"name\":\"Ambient\",\"playlist\":\"http://listen.di.fm/public3/ambient.pls\"}]");
             fake.FailureFactory = uri => uri == page
                 ? new InvalidOperationException("Homepage is unavailable")
                 : null;
