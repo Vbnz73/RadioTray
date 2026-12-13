@@ -64,6 +64,18 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public async Task CreateSessionAsync_RejectsMissingEmailBeforeNetworkRequest()
+        {
+            var handler = new StubHandler(_ => throw new InvalidOperationException("No request should be sent."));
+            using (var http = new HttpClient(handler))
+            {
+                await Assert.ThrowsExceptionAsync<ArgumentException>(() =>
+                    new DiFmApiClient(http).CreateSessionAsync(
+                        " ", "password", "RadioTray-Test/1.0", CancellationToken.None));
+            }
+        }
+
+        [TestMethod]
         public async Task CreateSessionAsync_MapsUnprocessableEntityToAuthenticationError()
         {
             var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.UnprocessableEntity));
