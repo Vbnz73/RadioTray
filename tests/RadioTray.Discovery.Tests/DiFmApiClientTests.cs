@@ -27,6 +27,30 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public async Task GetChannelCatalogAsync_AssignsGenresToIndividualChannels()
+        {
+            var handler = new StubHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                var json = path.EndsWith("/channel_filters/key/default", StringComparison.Ordinal)
+                    ? "{\\"channels\\":[{\\"id\\":123,\\"key\\":\\"ambient\\",\\"name\\":\\"Ambient\\"},{\\"id\\":456,\\"key\\":\\"trance\\",\\"name\\":\\"Trance\\"}]}"
+                    : "[{\\"id\\":1,\\"key\\":\\"ambient\\",\\"name\\":\\"Ambient\\",\\"display\\":true,\\"genre\\":true,\\"channel_ids\\":[123]},{\\"id\\":2,\\"key\\":\\"not-displayed\\",\\"name\\":\\"Hidden\\",\\"display\\":false,\\"genre\\":true,\\"channel_ids\\":[456]}]";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                };
+            });
+
+            using (var http = new HttpClient(handler))
+            {
+                var channels = await new DiFmApiClient(http).GetChannelCatalogAsync(CancellationToken.None);
+                Assert.AreEqual(2, channels.Count);
+                CollectionAssert.AreEqual(new[] { "Ambient" }, channels[0].GenreNames);
+                Assert.AreEqual(0, channels[1].GenreNames.Count);
+            }
+        }
+
+        [TestMethod]
         public void Models_RejectNonHttpsAndCredentialsInAudioUrl()
         {
             var httpTrack = JsonSerializer.Deserialize<DiFmTrack>(
