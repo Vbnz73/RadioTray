@@ -1,0 +1,87 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using RadioTray.Discovery;
+
+namespace RadioTray.Discovery.Tests
+{
+    [TestClass]
+    public sealed class DiFmApiClientTests
+    {
+        [TestMethod]
+        public void Models_ReadAudioAddictSnakeCaseAndSignedAssetUrl()
+        {
+            const string json = "{\"id\":41,\"display_artist\":\"Artist\",\"display_title\":\"Track\",\"content\":{\"assets\":[{\"url\":\"//cdn.example.net/live.mp4?token=temporary\"}]}}";
+            var track = JsonSerializer.Deserialize<DiFmTrack>(json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+            Assert.IsNotNull(track);
+            Assert.AreEqual("Artist — Track", track.GetDisplayName());
+            Assert.AreEqual("https://cdn.example.net/live.mp4?token=temporary", track.GetAudioUri()?.AbsoluteUri);
+        }
+
+        [TestMethod]
+        public void Models_RejectNonHttpsAndCredentialsInAudioUrl()
+        {
+            var httpTrack = JsonSerializer.Deserialize<DiFmTrack>(
+                "{\"id\":1,\"content\":{\"assets\":[{\"url\":\"http://cdn.example.net/a.mp4\"}]}}");
+            var userInfoTrack = JsonSerializer.Deserialize<DiFmTrack>(
+                "{\"id\":2,\"content\":{\"assets\":[{\"url\":\"https://user:pass@cdn.example.net/a.mp4\"}]}}");
+
+            Assert.IsNull(httpTrack!.GetAudioUri());
+            Assert.IsNull(userInfoTrack!.GetAudioUri());
+        }
+
+        [TestMethod]
+        public async Task GetChannelRoutineAsync_SendsSessionHeadersAndTuneInFlag()
+        {
+            HttpRequestMessage? captured = null;
+            var handler = new StubHandler(request =>
+            {
+                captured = request;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"tracks\":[{\"id\":99,\"display_artist\":\"A\",\"display_title\":\"B\",\"content\":{\"assets\":[{\"url\":\"https://cdn.example.net/99.mp4\"}]}}]}",
+                        Encoding.UTF8, "application/json")
+                };
+            });
+
+            using (var http = new HttpClient(handler))
+            {
+                var client = new DiFmApiClient(http);
+                var session = new DiFmSession(7, "session-secret", "RadioTray-Test/1.0");
+                var tracks = await client.GetChannelRoutineAsync(session, 123, true, CancellationToken.None);
+
+                Assert.AreEqual(1, tracks.Count);
+                Assert.AreEqual(99L, tracks[0].Id);
+                Assert.AreEqual("https://api.audioaddict.com/v1/di/routines/channel/123?tune_in=1",
+                    captured!.RequestUri!.AbsoluteUri);
+                Assert.AreEqual("session-secret", string.Join("", captured.Headers.GetValues("X-Session-Key")));
+                Assert.AreEqual("RadioTray-Test", captured.Headers.UserAgent.ToString().Split('/')[0]);
+            }
+        }
+
+        private sealed class StubHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, HttpResponseMessage> _responseFactory;
+
+            public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responseFactory)
+            {
+                _responseFactory = responseFactory;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                return Task.FromResult(_responseFactory(request));
+            }
+        }
+    }
+}
