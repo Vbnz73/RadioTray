@@ -69,7 +69,7 @@ namespace RadioTray.Discovery.Tests
             var handler = new StubHandler(_ => throw new InvalidOperationException("No request should be sent."));
             using (var http = new HttpClient(handler))
             {
-                await Assert.ThrowsExceptionAsync<ArgumentException>(() =>
+                await AssertThrowsAsync<ArgumentException>(() =>
                     new DiFmApiClient(http).CreateSessionAsync(
                         " ", "password", "RadioTray-Test/1.0", CancellationToken.None));
             }
@@ -81,7 +81,7 @@ namespace RadioTray.Discovery.Tests
             var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.UnprocessableEntity));
             using (var http = new HttpClient(handler))
             {
-                await Assert.ThrowsExceptionAsync<DiFmAuthenticationException>(() =>
+                await AssertThrowsAsync<DiFmAuthenticationException>(() =>
                     new DiFmApiClient(http).CreateSessionAsync(
                         "wrong@example.com", "wrong", "RadioTray-Test/1.0", CancellationToken.None));
             }
@@ -151,6 +151,21 @@ namespace RadioTray.Discovery.Tests
                 Assert.AreEqual("session-secret", string.Join("", captured.Headers.GetValues("X-Session-Key")));
                 Assert.AreEqual("RadioTray-Test", captured.Headers.UserAgent.ToString().Split('/')[0]);
             }
+        }
+
+        private static async Task AssertThrowsAsync<TException>(Func<Task> action)
+            where TException : Exception
+        {
+            try
+            {
+                await action();
+            }
+            catch (TException)
+            {
+                return;
+            }
+
+            Assert.Fail($"Expected exception {typeof(TException).Name} was not thrown.");
         }
 
         private sealed class StubHandler : HttpMessageHandler
