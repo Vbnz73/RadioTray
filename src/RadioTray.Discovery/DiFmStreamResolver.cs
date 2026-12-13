@@ -182,8 +182,10 @@ namespace RadioTray.Discovery
             return value.GetString() ?? string.Empty;
         }
 
-        private static void AddWarning(IList<string> warnings, string warning)
+        private static void AddWarning(IList<string>? warnings, string warning)
         {
+            if (warnings == null)
+                return;
             if (!warnings.Contains(warning))
                 warnings.Add(warning);
         }
