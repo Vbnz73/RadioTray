@@ -21,6 +21,8 @@ namespace RadioTray.Discovery
         [JsonPropertyName("description_short")]
         public string DescriptionShort { get; set; } = string.Empty;
         public JsonElement Images { get; set; }
+        [JsonIgnore]
+        public List<string> GenreNames { get; } = new List<string>();
     }
 
     public sealed class DiFmChannelFilter
@@ -144,6 +146,31 @@ namespace RadioTray.Discovery
                         ?? new List<DiFmChannel>();
                 }
             }
+        }
+
+        /// <summary>Загружает каналы и назначает жанры каждому каналу, а не станции целиком.</summary>
+        public async Task<IReadOnlyList<DiFmChannel>> GetChannelCatalogAsync(CancellationToken cancellationToken)
+        {
+            var channelsTask = GetChannelsAsync(cancellationToken);
+            var filtersTask = GetGenreFiltersAsync(cancellationToken);
+            await Task.WhenAll(channelsTask, filtersTask).ConfigureAwait(false);
+
+            var channels = new List<DiFmChannel>(channelsTask.Result);
+            var byId = new Dictionary<long, DiFmChannel>();
+            foreach (var channel in channels)
+                byId[channel.Id] = channel;
+
+            foreach (var filter in filtersTask.Result)
+            {
+                foreach (var channelId in filter.ChannelIds)
+                {
+                    if (!byId.TryGetValue(channelId, out var channel) || string.IsNullOrWhiteSpace(filter.Name))
+                        continue;
+                    if (!channel.GenreNames.Exists(name => string.Equals(name, filter.Name, StringComparison.OrdinalIgnoreCase)))
+                        channel.GenreNames.Add(filter.Name.Trim());
+                }
+            }
+            return channels;
         }
 
         public async Task<IReadOnlyList<DiFmChannelFilter>> GetGenreFiltersAsync(CancellationToken cancellationToken)
