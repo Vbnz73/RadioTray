@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,6 +18,7 @@ namespace RadioTray.Discovery
         public long Id { get; set; }
         public string Key { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
+        [JsonPropertyName("description_short")]
         public string DescriptionShort { get; set; } = string.Empty;
         public JsonElement Images { get; set; }
     }
@@ -28,13 +30,16 @@ namespace RadioTray.Discovery
         public string Name { get; set; } = string.Empty;
         public bool Display { get; set; }
         public bool Genre { get; set; }
+        [JsonPropertyName("channel_ids")]
         public List<long> ChannelIds { get; set; } = new List<long>();
     }
 
     public sealed class DiFmTrack
     {
         public long Id { get; set; }
+        [JsonPropertyName("display_artist")]
         public string? DisplayArtist { get; set; }
+        [JsonPropertyName("display_title")]
         public string? DisplayTitle { get; set; }
         public string? Track { get; set; }
         public DiFmTrackContent? Content { get; set; }
@@ -52,11 +57,8 @@ namespace RadioTray.Discovery
                 raw = "https:" + raw;
 
             if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
-                uri.Scheme != Uri.UriSchemeHttps ||
-                (uri.Host != "audio-ssl.itunes.apple.com" &&
-                 !uri.Host.EndsWith(".audioaddict.com", StringComparison.OrdinalIgnoreCase) &&
-                 !uri.Host.EndsWith(".audioaddict.net", StringComparison.OrdinalIgnoreCase) &&
-                 !uri.Host.EndsWith(".di.fm", StringComparison.OrdinalIgnoreCase)))
+                uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrEmpty(uri.Host) ||
+                !string.IsNullOrEmpty(uri.UserInfo))
                 return null;
 
             return uri;
