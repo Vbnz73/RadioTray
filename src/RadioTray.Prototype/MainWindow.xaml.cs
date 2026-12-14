@@ -275,7 +275,7 @@ namespace RadioTray.Prototype
 
                 _libVlc.Log += OnLibVlcLog;
 
-                _mediaPlayer.Playing += (sender, args) => { SetStatus("Воспроизведение"); Dispatcher.BeginInvoke(new Action(ShowNowPlayingPopup)); };
+                _mediaPlayer.Playing += (sender, args) => { SetStatus("Воспроизведение"); Dispatcher.BeginInvoke(new Action(() => { ShowNowPlayingPopup(); if (_currentMedia != null) CurrentMedia_MetaChanged(_currentMedia, null); })); };
                 _mediaPlayer.Paused += (sender, args) => SetStatus("Пауза");
                 _mediaPlayer.Stopped += (sender, args) => { SetStatus("Остановлено"); Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup)); };
                 _mediaPlayer.EndReached += (sender, args) => SetStatus("Поток завершился");
