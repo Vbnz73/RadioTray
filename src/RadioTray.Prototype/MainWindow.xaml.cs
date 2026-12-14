@@ -27,6 +27,7 @@ namespace RadioTray.Prototype
         private NowPlayingWindow _nowPlayingWindow;
         private string _currentStationName;
         private string _currentStreamFallback;
+        private EventHandler<MediaMetaChangedEventArgs> _currentMediaMetaHandler;
         private Forms.NotifyIcon _trayIcon;
         private System.Drawing.Icon _trayAppIcon;
         private bool _ownsTrayAppIcon;
@@ -458,7 +459,8 @@ namespace RadioTray.Prototype
 
                         var media = new Media(_libVlc, uri);
                         media.AddOption(":network-caching=1000");
-                        media.MetaChanged += CurrentMedia_MetaChanged;
+                        _currentMediaMetaHandler = (sender, args) => CurrentMedia_MetaChanged(media, args);
+                        media.MetaChanged += _currentMediaMetaHandler;
                         _currentMedia = media;
                         _currentStationName = GuessStationName(uri);
                         _currentStreamFallback = uri.Host;
@@ -527,7 +529,9 @@ namespace RadioTray.Prototype
                 _mediaPlayer.Stop();
             if (_currentMedia != null)
             {
-                _currentMedia.MetaChanged -= CurrentMedia_MetaChanged;
+                if (_currentMediaMetaHandler != null)
+                    _currentMedia.MetaChanged -= _currentMediaMetaHandler;
+                _currentMediaMetaHandler = null;
                 _currentMedia.Dispose();
                 _currentMedia = null;
             }
@@ -537,9 +541,8 @@ namespace RadioTray.Prototype
         }
 
         // LibVLC выдаёт событие при изменении метаданных эфира (например ICY).
-        private void CurrentMedia_MetaChanged(object sender, MediaMetaChangedEventArgs e)
+        private void CurrentMedia_MetaChanged(Media media, MediaMetaChangedEventArgs e)
         {
-            var media = sender as Media;
             if (media == null || !ReferenceEquals(media, _currentMedia)) return;
             string title = null;
             string artist = null;
