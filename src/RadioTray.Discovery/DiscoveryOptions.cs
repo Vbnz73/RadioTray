@@ -30,6 +30,6 @@ namespace RadioTray.Discovery
 
         // Этап C: ограниченные GET-запросы к обнаруженным JSON-эндпоинтам.
         /// <summary>Максимум запросов к обнаруженным API-эндпоинтам за один анализ.</summary>
-        public int MaxApiRequests { get; set; } = 8;
+        public int MaxApiRequests { get; set; } = 24;
     }
 }
