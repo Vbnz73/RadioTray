@@ -23,7 +23,12 @@ namespace RadioTray.Discovery
 
         public async Task<StreamNowPlaying?> GetCurrentAsync(Uri streamUri, CancellationToken cancellationToken)
         {
-            var channelId = GetChannelId(streamUri);
+            return await GetCurrentAsync(streamUri, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<StreamNowPlaying?> GetCurrentAsync(Uri streamUri, Uri stationWebsiteUri, CancellationToken cancellationToken)
+        {
+            var channelId = GetChannelId(streamUri, stationWebsiteUri);
             if (channelId == null)
                 return null;
 
@@ -38,6 +43,11 @@ namespace RadioTray.Discovery
         }
 
         public static string GetChannelId(Uri streamUri)
+        {
+            return GetChannelId(streamUri, null);
+        }
+
+        public static string GetChannelId(Uri streamUri, Uri stationWebsiteUri)
         {
             if (streamUri == null ||
                 !(streamUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
