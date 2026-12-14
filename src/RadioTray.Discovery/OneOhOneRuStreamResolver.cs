@@ -18,7 +18,7 @@ namespace RadioTray.Discovery
     public sealed class OneOhOneRuStreamResolver : IStreamResolver
     {
         private static readonly Regex ChannelPath = new Regex(
-            @"/radio/channel/(?<id>\\d+)(?:/|$)",
+            @"/radio/channel/(?<id>\d+)(?:/|$)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public string Name => "101.ru channel catalog";
@@ -70,7 +70,7 @@ namespace RadioTray.Discovery
 
             if (!string.IsNullOrWhiteSpace(html))
             {
-                var match = Regex.Match(html, @"data-idstation\\s*=\\s*[""'](?<id>\\d+)[""']",
+                var match = Regex.Match(html, @"data-idstation\s*=\s*[""'](?<id>\d+)[""']",
                     RegexOptions.IgnoreCase);
                 if (match.Success)
                     return match.Groups["id"].Value;
