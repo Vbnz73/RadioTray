@@ -487,7 +487,10 @@ namespace RadioTray.Prototype
                         _activeStreamEndpoint = requestedStream != null && string.Equals(requestedStream.Url, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase)
                             ? requestedStream : null;
                         var stationRecord = _activeStreamEndpoint == null ? null : _libraryService.GetAllStations().FirstOrDefault(s => s.Id == _activeStreamEndpoint.StationId);
-                        _activeStationWebsiteUrl = stationRecord?.WebsiteUrl;
+                        _activeStationWebsiteUrl = stationRecord?.Sources
+                            .Select(source => source.PageUrl)
+                            .FirstOrDefault(url => IsOneOhOneRuChannelPage(TryCreateUri(url))) ??
+                            stationRecord?.WebsiteUrl;
                         _currentStationName = stationRecord != null && !string.IsNullOrWhiteSpace(stationRecord.Name)
                             ? stationRecord.Name : FirstNonEmpty(_activeStreamEndpoint?.DisplayName, _activeStreamEndpoint?.SourceName, GuessStationName(uri));
                         _activeStreamUri = uri;
@@ -694,6 +697,15 @@ namespace RadioTray.Prototype
         private static Uri TryCreateUri(string value)
         {
             return Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri : null;
+        }
+
+        private static bool IsOneOhOneRuChannelPage(Uri uri)
+        {
+            if (uri == null) return false;
+            var hostIs101 = uri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
+                            uri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase);
+            return hostIs101 && System.Text.RegularExpressions.Regex.IsMatch(
+                uri.AbsolutePath, @"/radio/channel/\\d+(?:/|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
 
         private static bool IsKuzbassProvider(Uri streamUri, string stationWebsiteUrl)
