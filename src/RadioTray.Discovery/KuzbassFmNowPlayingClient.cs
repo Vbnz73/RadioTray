@@ -16,7 +16,7 @@ namespace RadioTray.Discovery
     public sealed class KuzbassFmNowPlayingClient
     {
         private static readonly Uri Endpoint = new Uri("https://kuzbassfm.ru/includes/_air.php");
-        private static readonly Regex TimePrefix = new Regex(@"^\\s*\\d{1,2}:\\d{2}\\s*", RegexOptions.Compiled);
+        private static readonly Regex TimePrefix = new Regex(@"^\s*\d{1,2}:\d{2}\s*", RegexOptions.Compiled);
         private readonly HttpClient _http;
 
         public KuzbassFmNowPlayingClient(HttpClient httpClient)
@@ -86,7 +86,7 @@ namespace RadioTray.Discovery
             if (string.IsNullOrWhiteSpace(value))
                 return null;
 
-            return Regex.Replace(value, @"\\s+", " ").Trim();
+            return Regex.Replace(value, @"\s+", " ").Trim();
         }
     }
 
