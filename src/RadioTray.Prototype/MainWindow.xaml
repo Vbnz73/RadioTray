@@ -36,6 +36,8 @@
                         IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="FavoritesButton" Content="Избранное" Click="FavoritesButton_Click"
                         IsEnabled="False" Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
+                <Button x:Name="DiFmButton" Content="DI.FM" Click="DiFmButton_Click"
+                        Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="ThemeButton" Content="Deep Moss" Click="ThemeButton_Click"
                         Background="{DynamicResource MutedSurface}" Foreground="{DynamicResource TextSecondary}" BorderThickness="0"/>
                 <Button x:Name="DiscoverButton" Content="Сайты" Click="DiscoverButton_Click"
