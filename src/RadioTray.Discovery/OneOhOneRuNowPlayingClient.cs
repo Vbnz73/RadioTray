@@ -45,7 +45,7 @@ namespace RadioTray.Discovery
                 return null;
 
             var last = streamUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
-            return !string.IsNullOrWhiteSpace(last) && Regex.IsMatch(last, @"^\\d+$")
+            return !string.IsNullOrWhiteSpace(last) && Regex.IsMatch(last, @"^\d+$")
                 ? last
                 : null;
         }
@@ -82,7 +82,7 @@ namespace RadioTray.Discovery
             if (string.IsNullOrWhiteSpace(value))
                 return null;
 
-            return Regex.Replace(value, @"\\s+", " ").Trim();
+            return Regex.Replace(value, @"\s+", " ").Trim();
         }
     }
 }
