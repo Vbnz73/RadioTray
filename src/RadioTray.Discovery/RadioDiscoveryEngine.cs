@@ -50,6 +50,7 @@ namespace RadioTray.Discovery
             _sitemapParser = new SitemapParser();
             _resolvers = resolvers ?? new List<IStreamResolver>
             {
+                new OneOhOneRuStreamResolver(),
                 new OneFmStreamResolver(),
                 new DiFmStreamResolver(),
                 new TheRadioStreamResolver(),
