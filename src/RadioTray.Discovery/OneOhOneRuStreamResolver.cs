@@ -118,7 +118,7 @@ namespace RadioTray.Discovery
                     {
                         Url = normalized,
                         Label = FirstNonEmpty(ReadString(server, "titleServer"), "101.ru · " + channelId),
-                        Format = StreamFormat.AAC,
+                        Format = StreamFormat.DirectAudio,
                         MimeType = "audio/aac",
                         BitrateKbps = ReadInt(server, "quality") ?? 64,
                         FoundOnPageUrl = pageUri.AbsoluteUri,
