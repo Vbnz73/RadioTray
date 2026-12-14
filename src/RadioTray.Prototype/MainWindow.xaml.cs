@@ -51,6 +51,7 @@ namespace RadioTray.Prototype
         private Uri _activeStreamUri;
         private StreamEndpoint _requestedStreamEndpoint;
         private StreamEndpoint _activeStreamEndpoint;
+        private string _activeStationWebsiteUrl;
         private int _metadataRequestId;
         private int _playbackRequestId;
         // Повторное нажатие кнопки активирует уже открытое окно, а не создаёт копию.
@@ -481,6 +482,7 @@ namespace RadioTray.Prototype
                         _activeStreamEndpoint = requestedStream != null && string.Equals(requestedStream.Url, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase)
                             ? requestedStream : null;
                         var stationRecord = _activeStreamEndpoint == null ? null : _libraryService.GetAllStations().FirstOrDefault(s => s.Id == _activeStreamEndpoint.StationId);
+                        _activeStationWebsiteUrl = stationRecord?.WebsiteUrl;
                         _currentStationName = stationRecord != null && !string.IsNullOrWhiteSpace(stationRecord.Name)
                             ? stationRecord.Name : FirstNonEmpty(_activeStreamEndpoint?.DisplayName, _activeStreamEndpoint?.SourceName, GuessStationName(uri));
                         _activeStreamUri = uri;
@@ -561,6 +563,7 @@ namespace RadioTray.Prototype
             _currentStreamFallback = null;
             _activeStreamUri = null;
             _activeStreamEndpoint = null;
+            _activeStationWebsiteUrl = null;
             Interlocked.Increment(ref _metadataRequestId);
             Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -577,7 +580,7 @@ namespace RadioTray.Prototype
             _metadataTimer.Stop();
             Interlocked.Increment(ref _metadataRequestId);
 
-            if (!IsSupportedProvider(streamUri))
+            if (!IsSupportedProvider(streamUri, _activeStationWebsiteUrl))
                 return;
 
             _ = RefreshProviderMetadataAsync();
@@ -587,18 +590,17 @@ namespace RadioTray.Prototype
         private async Task RefreshProviderMetadataAsync()
         {
             var streamUri = _activeStreamUri;
-            if (!IsSupportedProvider(streamUri))
+            var stationWebsiteUrl = _activeStationWebsiteUrl;
+            if (!IsSupportedProvider(streamUri, stationWebsiteUrl))
                 return;
 
             var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
-            var providerName = string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase)
-                ? "KuzbassFM"
-                : "101.ru";
+            var providerName = IsKuzbassProvider(streamUri, stationWebsiteUrl) ? "KuzbassFM" : "101.ru";
             try
             {
                 var nowPlaying = providerName == "KuzbassFM"
                     ? await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None)
-                    : await _oneOhOneRuNowPlayingClient.GetCurrentAsync(streamUri, CancellationToken.None);
+                    : await _oneOhOneRuNowPlayingClient.GetCurrentAsync(streamUri, TryCreateUri(stationWebsiteUrl), CancellationToken.None);
 
                 if (nowPlaying == null || string.IsNullOrWhiteSpace(nowPlaying.DisplayText) ||
                     requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
@@ -627,13 +629,23 @@ namespace RadioTray.Prototype
             }
         }
 
-        private static bool IsSupportedProvider(Uri streamUri)
+        private static Uri TryCreateUri(string value)
         {
-            if (streamUri == null)
-                return false;
+            return Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri : null;
+        }
 
-            return string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase) ||
-                   OneOhOneRuNowPlayingClient.GetChannelId(streamUri) != null;
+        private static bool IsKuzbassProvider(Uri streamUri, string stationWebsiteUrl)
+        {
+            var website = TryCreateUri(stationWebsiteUrl);
+            return (streamUri != null && string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase)) ||
+                   (website != null && string.Equals(website.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsSupportedProvider(Uri streamUri, string stationWebsiteUrl)
+        {
+            if (streamUri == null) return false;
+            return IsKuzbassProvider(streamUri, stationWebsiteUrl) ||
+                   OneOhOneRuNowPlayingClient.GetChannelId(streamUri, TryCreateUri(stationWebsiteUrl)) != null;
         }
 
         // LibVLC выдаёт событие при изменении метаданных эфира (например ICY).
