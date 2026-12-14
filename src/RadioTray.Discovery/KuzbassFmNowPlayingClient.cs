@@ -1,6 +1,7 @@
 using AngleSharp.Html.Parser;
 using System;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -59,6 +60,28 @@ namespace RadioTray.Discovery
 
             var artist = Read(".artist", ".performer", "[class*='artist']");
             var title = Read(".song", ".track", ".title", "[class*='song']", "[class*='track']");
+
+            // Реальная разметка Kuzbass FM: внутри div исполнитель и композиция
+            // разделены тегом <br>, отдельных CSS-классов у них нет.
+            if (string.IsNullOrWhiteSpace(artist) && string.IsNullOrWhiteSpace(title))
+            {
+                var detailsHtml = current.QuerySelector("div")?.InnerHtml ?? string.Empty;
+                var parts = Regex.Split(detailsHtml, @"<br\s*/?>", RegexOptions.IgnoreCase)
+                    .Select(CleanHtmlFragment)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .ToArray();
+
+                if (parts.Length >= 2)
+                {
+                    artist = parts[0];
+                    title = parts[1];
+                }
+                else if (parts.Length == 1)
+                {
+                    title = parts[0];
+                }
+            }
+
             var explicitText = Read(".name", ".text", "[class*='name']");
             var combined = Clean(current.TextContent);
             combined = TimePrefix.Replace(combined ?? string.Empty, string.Empty).Trim();
@@ -79,6 +102,15 @@ namespace RadioTray.Discovery
                 Title = title,
                 Source = "Kuzbass FM air page"
             };
+        }
+
+        private static string CleanHtmlFragment(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            var withoutTags = Regex.Replace(value, @"<[^>]+>", " ");
+            return Clean(WebUtility.HtmlDecode(withoutTags));
         }
 
         private static string Clean(string value)
