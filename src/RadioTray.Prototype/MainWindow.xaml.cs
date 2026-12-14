@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using System.Windows.Media.Imaging;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Net.Http;
 using Forms = System.Windows.Forms;
 using AppLogLevel = RadioTray.Application.Logging.LogLevel;
 
@@ -42,6 +43,12 @@ namespace RadioTray.Prototype
         private DispatcherTimer _logTimer;
         // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
+        // Дополнительный источник Now Playing для Radio Record.
+        private static readonly HttpClient _nowPlayingHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        private readonly RadioRecordNowPlayingClient _radioRecordClient = new RadioRecordNowPlayingClient(_nowPlayingHttp);
+        private readonly DispatcherTimer _radioRecordTimer = new DispatcherTimer();
+        private Uri _activeStreamUri;
+        private int _metadataRequestId;
         private int _playbackRequestId;
         // Повторное нажатие кнопки активирует уже открытое окно, а не создаёт копию.
         private DiFmWindow _diFmWindow;
@@ -57,6 +64,8 @@ namespace RadioTray.Prototype
             InitializeComponent();
             WindowLayoutManager.Attach(this, "Main");
             InitializeLogTimer();
+            _radioRecordTimer.Interval = TimeSpan.FromSeconds(20);
+            _radioRecordTimer.Tick += async (sender, args) => await RefreshRadioRecordMetadataAsync();
             InitializeTray();
         }
 
@@ -463,8 +472,10 @@ namespace RadioTray.Prototype
                         media.MetaChanged += _currentMediaMetaHandler;
                         _currentMedia = media;
                         _currentStationName = GuessStationName(uri);
+                        _activeStreamUri = uri;
                         _currentStreamFallback = "Эфир: " + _currentStationName;
                         Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(_currentStationName, "Получение информации о потоке…")));
+                        StartMetadataLookup(uri);
                         if (!_mediaPlayer.Play(media))
                         {
                             _currentMedia = null;
@@ -537,7 +548,59 @@ namespace RadioTray.Prototype
             }
             _currentStationName = null;
             _currentStreamFallback = null;
+            _activeStreamUri = null;
+            Interlocked.Increment(ref _metadataRequestId);
+            _radioRecordTimer.Stop();
+            Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying("Интернет-радио", "Воспроизведение остановлено")));
             Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup));
+        }
+
+        // Radio Record не всегда передаёт Now Playing стандартными метаданными потока.
+        // В таком случае опрашиваем публичный API сайта и обновляем тот же общий экран.
+        private void StartMetadataLookup(Uri streamUri)
+        {
+            _radioRecordTimer.Stop();
+            if (streamUri == null ||
+                !(streamUri.Host.EndsWith("hostingradio.ru", StringComparison.OrdinalIgnoreCase) ||
+                  streamUri.Host.EndsWith("radiorecord.ru", StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            Interlocked.Increment(ref _metadataRequestId);
+            _ = RefreshRadioRecordMetadataAsync();
+            _radioRecordTimer.Start();
+        }
+
+        private async Task RefreshRadioRecordMetadataAsync()
+        {
+            var streamUri = _activeStreamUri;
+            if (streamUri == null)
+                return;
+
+            var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
+            try
+            {
+                var station = await _radioRecordClient.FindForStreamAsync(streamUri, CancellationToken.None);
+                if (station == null || requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
+                    !ReferenceEquals(streamUri, _activeStreamUri))
+                    return;
+
+                var track = station.DisplayText;
+                if (string.IsNullOrWhiteSpace(track) ||
+                    track == "Информация о композиции недоступна")
+                    return;
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
+                        ReferenceEquals(streamUri, _activeStreamUri))
+                        UpdateNowPlaying(FirstNonEmpty(station.Name, _currentStationName), track);
+                }));
+            }
+            catch (Exception ex)
+            {
+                WriteLog(AppLogLevel.Warning, "Metadata/RadioRecord",
+                    "Не удалось обновить Now Playing через Radio Record API: " + ex.Message);
+            }
         }
 
         // LibVLC выдаёт событие при изменении метаданных эфира (например ICY).
@@ -699,6 +762,7 @@ namespace RadioTray.Prototype
                     _nowPlayingWindow.Close();
                     _nowPlayingWindow = null;
                 }
+                _radioRecordTimer.Stop();
                 if (_logTimer != null)
                 {
                     _logTimer.Stop();
