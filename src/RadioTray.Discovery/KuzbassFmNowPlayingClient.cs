@@ -28,11 +28,18 @@ namespace RadioTray.Discovery
         public async Task<StreamNowPlaying?> GetCurrentAsync(CancellationToken cancellationToken)
         {
             using (var request = new HttpRequestMessage(HttpMethod.Get, Endpoint))
-            using (var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false))
+            {
+                // Сайт отдаёт этот служебный блок так же, как обычному браузеру.
+                // Явные заголовки помогают избежать отказа на некоторых конфигурациях HTTP-клиента .NET Framework.
+                request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                request.Headers.Referrer = new Uri("https://kuzbassfm.ru/");
+
+                using (var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
-                var html = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                return ParseCurrent(html);
+                    var html = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return ParseCurrent(html);
+                }
             }
         }
 
