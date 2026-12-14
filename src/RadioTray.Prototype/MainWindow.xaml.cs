@@ -649,6 +649,48 @@ namespace RadioTray.Prototype
             }
         }
 
+        private async Task RefreshProviderMetadataAsync()
+        {
+            var streamUri = _activeStreamUri;
+            var stationWebsiteUrl = _activeStationWebsiteUrl;
+            if (!IsSupportedProvider(streamUri, stationWebsiteUrl))
+                return;
+
+            var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
+            var providerName = IsKuzbassProvider(streamUri, stationWebsiteUrl) ? "KuzbassFM" : "101.ru";
+            try
+            {
+                var nowPlaying = providerName == "KuzbassFM"
+                    ? await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None)
+                    : await _oneOhOneRuNowPlayingClient.GetCurrentAsync(streamUri, TryCreateUri(stationWebsiteUrl), CancellationToken.None);
+
+                if (nowPlaying == null || string.IsNullOrWhiteSpace(nowPlaying.DisplayText) ||
+                    requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
+                    !ReferenceEquals(streamUri, _activeStreamUri))
+                    return;
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
+                        ReferenceEquals(streamUri, _activeStreamUri))
+                    {
+                        UpdateNowPlaying(
+                            FirstNonEmpty(nowPlaying.Station, _currentStationName),
+                            nowPlaying.DisplayText);
+                        WriteLog(AppLogLevel.Info, "Metadata/" + providerName,
+                            "Получены данные эфира: " + nowPlaying.DisplayText);
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
+                    ReferenceEquals(streamUri, _activeStreamUri))
+                    WriteLog(AppLogLevel.Warning, "Metadata/" + providerName,
+                        "Не удалось получить данные текущего эфира: " + ex.Message);
+            }
+        }
+
         private static Uri TryCreateUri(string value)
         {
             return Uri.TryCreate(value, UriKind.Absolute, out var uri) ? uri : null;
