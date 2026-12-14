@@ -714,32 +714,77 @@ namespace RadioTray.Prototype
         private void CurrentMedia_MetaChanged(Media media, MediaMetaChangedEventArgs e)
         {
             if (media == null || !ReferenceEquals(media, _currentMedia)) return;
-            string title = null;
+
+            string nowPlaying = null;
+            string mediaTitle = null;
             string artist = null;
             try
             {
-                title = FirstNonEmpty(media.Meta(MetadataType.NowPlaying), media.Meta(MetadataType.Title));
+                // NowPlaying — композиция/передача. Title обычно описывает саму радиостанцию.
+                // Не смешиваем эти поля: иначе Silver Rain показывается как название песни.
+                nowPlaying = media.Meta(MetadataType.NowPlaying);
+                mediaTitle = media.Meta(MetadataType.Title);
                 artist = media.Meta(MetadataType.Artist);
             }
             catch (Exception ex)
             {
                 WriteLog(AppLogLevel.Warning, "Metadata", "Не удалось прочитать метаданные: " + ex.Message);
             }
-            var station = _currentStationName;
-            var fallback = _currentStreamFallback;
-            var track = !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title)
-                ? artist.Trim() + " — " + title.Trim()
-                : FirstNonEmpty(title, artist, fallback, "Название потока недоступно");
 
-            if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(artist))
+            var streamUri = _activeStreamUri;
+            if (IsTechnicalStreamMetadata(nowPlaying, streamUri))
+                nowPlaying = null;
+
+            var station = FirstNonEmpty(mediaTitle, _currentStationName);
+            var track = !string.IsNullOrWhiteSpace(nowPlaying)
+                ? (!string.IsNullOrWhiteSpace(artist)
+                    ? artist.Trim() + " — " + nowPlaying.Trim()
+                    : nowPlaying.Trim())
+                : !string.IsNullOrWhiteSpace(artist)
+                    ? artist.Trim()
+                    : FirstNonEmpty(_currentStreamFallback, "Название композиции пока не предоставлено");
+
+            if (!string.IsNullOrWhiteSpace(nowPlaying) || !string.IsNullOrWhiteSpace(mediaTitle) ||
+                !string.IsNullOrWhiteSpace(artist))
                 WriteLog(AppLogLevel.Info, "Metadata/LibVLC",
-                    "Метаданные потока (" + (e == null ? "Playing" : e.MetadataType.ToString()) + "): " + track);
+                    "Метаданные потока (" + (e == null ? "Playing" : e.MetadataType.ToString()) + "): " +
+                    "станция=" + FirstNonEmpty(mediaTitle, _currentStationName) + "; эфир=" + track);
 
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (ReferenceEquals(media, _currentMedia))
                     UpdateNowPlaying(station, track);
             }));
+        }
+
+        private static bool IsTechnicalStreamMetadata(string value, Uri streamUri)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return true;
+
+            var candidate = value.Trim().Trim('\0');
+            if (candidate.Length == 0 || candidate.StartsWith("{", StringComparison.Ordinal) ||
+                candidate.StartsWith("[", StringComparison.Ordinal))
+                return true;
+
+            if (streamUri != null)
+            {
+                var lastSegment = streamUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
+                if (!string.IsNullOrWhiteSpace(lastSegment) &&
+                    (candidate.Equals(lastSegment, StringComparison.OrdinalIgnoreCase) ||
+                     candidate.Equals(Uri.UnescapeDataString(lastSegment), StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+
+            var lower = candidate.ToLowerInvariant();
+            return lower.EndsWith(".m3u8", StringComparison.Ordinal) ||
+                   lower.EndsWith(".m3u", StringComparison.Ordinal) ||
+                   lower.EndsWith(".aacp", StringComparison.Ordinal) ||
+                   lower.EndsWith(".mp3", StringComparison.Ordinal) ||
+                   lower.EndsWith(".aac", StringComparison.Ordinal) ||
+                   lower.EndsWith(".ogg", StringComparison.Ordinal) ||
+                   lower.EndsWith(".opus", StringComparison.Ordinal) ||
+                   lower.EndsWith(".pls", StringComparison.Ordinal);
         }
 
         private static string FirstNonEmpty(params string[] values)
