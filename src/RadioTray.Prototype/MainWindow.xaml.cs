@@ -563,9 +563,7 @@ namespace RadioTray.Prototype
         private void StartMetadataLookup(Uri streamUri)
         {
             _radioRecordTimer.Stop();
-            if (streamUri == null ||
-                !(streamUri.Host.EndsWith("hostingradio.ru", StringComparison.OrdinalIgnoreCase) ||
-                  streamUri.Host.EndsWith("radiorecord.ru", StringComparison.OrdinalIgnoreCase)))
+            if (!IsRadioRecordHost(streamUri))
                 return;
 
             Interlocked.Increment(ref _metadataRequestId);
@@ -601,8 +599,11 @@ namespace RadioTray.Prototype
             }
             catch (Exception ex)
             {
-                WriteLog(AppLogLevel.Warning, "Metadata/RadioRecord",
-                    "Не удалось обновить Now Playing через Radio Record API: " + ex.Message);
+                // Не пишем ошибку от предыдущего потока после переключения на другую станцию.
+                if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
+                    ReferenceEquals(streamUri, _activeStreamUri))
+                    WriteLog(AppLogLevel.Warning, "Metadata/RadioRecord",
+                        "Не удалось обновить Now Playing через Radio Record API: " + ex.Message);
             }
         }
 
@@ -636,6 +637,20 @@ namespace RadioTray.Prototype
             return null;
         }
 
+        private static bool IsRadioRecordHost(Uri uri)
+        {
+            if (uri == null)
+                return false;
+
+            var host = uri.Host ?? string.Empty;
+            // hostingradio.ru обслуживает множество чужих радиостанций.
+            // Только собственные домены Radio Record могут запускать этот API-адаптер.
+            return host.Equals("radiorecord.ru", StringComparison.OrdinalIgnoreCase) ||
+                   host.Equals("www.radiorecord.ru", StringComparison.OrdinalIgnoreCase) ||
+                   host.Equals("radiorecord.hostingradio.ru", StringComparison.OrdinalIgnoreCase) ||
+                   host.EndsWith(".radiorecord.ru", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static string GuessStationName(Uri uri)
         {
             if (uri == null) return "Интернет-радио";
@@ -644,8 +659,7 @@ namespace RadioTray.Prototype
             var path = uri.AbsolutePath ?? string.Empty;
 
             // Radio Record использует отдельные адреса для тематических каналов.
-            if (host.EndsWith("hostingradio.ru", StringComparison.OrdinalIgnoreCase) ||
-                host.EndsWith("radiorecord.ru", StringComparison.OrdinalIgnoreCase))
+            if (IsRadioRecordHost(uri))
             {
                 if (path.IndexOf("deep", StringComparison.OrdinalIgnoreCase) >= 0)
                     return "Radio Record — Deep";
