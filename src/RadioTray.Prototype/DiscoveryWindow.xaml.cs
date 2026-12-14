@@ -16,7 +16,7 @@ namespace RadioTray.Prototype
         private readonly StationDiscoveryService _discoveryService;
         private readonly RadioLibraryService _libraryService;
         private readonly Guid _profileId;
-        private readonly Action<string> _playStream;
+        private readonly Action<StreamEndpoint> _playStream;
         private readonly Guid? _siteId;
         private Dictionary<Guid, string> _genreCache;
         private CancellationTokenSource _searchCancellation;
@@ -25,7 +25,7 @@ namespace RadioTray.Prototype
             StationDiscoveryService discoveryService,
             RadioLibraryService libraryService,
             Guid profileId,
-            Action<string> playStream,
+            Action<StreamEndpoint> playStream,
             string initialPageUrl = null,
             Guid? siteId = null)
         {
@@ -230,7 +230,7 @@ namespace RadioTray.Prototype
                 return;
             }
 
-            _playStream(stream.Url);
+            _playStream(stream);
         }
 
         private void StreamsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
