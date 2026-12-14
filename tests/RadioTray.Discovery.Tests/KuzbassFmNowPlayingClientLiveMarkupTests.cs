@@ -20,7 +20,7 @@ namespace RadioTray.Discovery.Tests
             Assert.IsNotNull(result);
             Assert.AreEqual("Tom Petty", result!.Artist);
             Assert.AreEqual("Mary Jane's Last Dance", result.Title);
-            Assert.AreEqual("Tom Petty — Mary's Jane's Last Dance".Replace("Mary's", "Mary"), result.DisplayText);
+            Assert.AreEqual("Tom Petty — Mary Jane's Last Dance", result.DisplayText);
         }
     }
 }
