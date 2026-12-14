@@ -49,6 +49,8 @@ namespace RadioTray.Prototype
         private readonly OneOhOneRuNowPlayingClient _oneOhOneRuNowPlayingClient = new OneOhOneRuNowPlayingClient(_metadataHttp);
         private readonly DispatcherTimer _metadataTimer = new DispatcherTimer();
         private Uri _activeStreamUri;
+        private StreamEndpoint _requestedStreamEndpoint;
+        private StreamEndpoint _activeStreamEndpoint;
         private int _metadataRequestId;
         private int _playbackRequestId;
         // Повторное нажатие кнопки активирует уже открытое окно, а не создаёт копию.
@@ -249,13 +251,15 @@ namespace RadioTray.Prototype
                 window.StartSearch();
         }
 
-        private void PlayStreamFromWindow(string url)
+        private void PlayStreamFromWindow(StreamEndpoint stream)
         {
-            if (_allowExit || string.IsNullOrWhiteSpace(url))
+            if (_allowExit || stream == null || string.IsNullOrWhiteSpace(stream.Url))
                 return;
 
+            // Передаём в плеер всю библиотечную запись, а не теряем её до запуска.
+            _requestedStreamEndpoint = stream;
             ShowMainWindow();
-            StreamUrlTextBox.Text = url;
+            StreamUrlTextBox.Text = stream.Url;
             PlayCurrent();
         }
 
@@ -438,6 +442,8 @@ namespace RadioTray.Prototype
             }
 
             var address = StreamUrlTextBox.Text.Trim();
+            var requestedStream = _requestedStreamEndpoint;
+            _requestedStreamEndpoint = null;
             Uri uri;
             if (!Uri.TryCreate(address, UriKind.Absolute, out uri) ||
                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -472,7 +478,11 @@ namespace RadioTray.Prototype
                         _currentMediaMetaHandler = (sender, args) => CurrentMedia_MetaChanged(media, args);
                         media.MetaChanged += _currentMediaMetaHandler;
                         _currentMedia = media;
-                        _currentStationName = GuessStationName(uri);
+                        _activeStreamEndpoint = requestedStream != null && string.Equals(requestedStream.Url, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase)
+                            ? requestedStream : null;
+                        var stationRecord = _activeStreamEndpoint == null ? null : _libraryService.GetAllStations().FirstOrDefault(s => s.Id == _activeStreamEndpoint.StationId);
+                        _currentStationName = stationRecord != null && !string.IsNullOrWhiteSpace(stationRecord.Name)
+                            ? stationRecord.Name : FirstNonEmpty(_activeStreamEndpoint?.DisplayName, _activeStreamEndpoint?.SourceName, GuessStationName(uri));
                         _activeStreamUri = uri;
                         _currentStreamFallback = "Эфир: " + _currentStationName;
                         Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(_currentStationName, "Получение информации о потоке…")));
@@ -550,6 +560,7 @@ namespace RadioTray.Prototype
             _currentStationName = null;
             _currentStreamFallback = null;
             _activeStreamUri = null;
+            _activeStreamEndpoint = null;
             Interlocked.Increment(ref _metadataRequestId);
             Dispatcher.BeginInvoke(new Action(() =>
             {
