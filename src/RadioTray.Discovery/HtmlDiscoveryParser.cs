@@ -239,8 +239,7 @@ namespace RadioTray.Discovery
                     attributeName == "data-stream" || attributeName == "data-src" ||
                     attributeName == "data-url" || attributeName == "data-station-url" ||
                     attributeName == "data-station-url-fallback" ||
-                    attributeName.StartsWith("data-track", StringComparison.Ordinal) ||
-                    attributeName.StartsWith("data-", StringComparison.Ordinal);
+                    attributeName.StartsWith("data-track", StringComparison.Ordinal);
 
                 if (!isStreamAttribute || !TryResolveHttpUrl(attribute.Value, pageUri, out var streamUri))
                     continue;
