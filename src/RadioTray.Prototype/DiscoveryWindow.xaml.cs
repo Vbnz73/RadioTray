@@ -245,7 +245,7 @@ namespace RadioTray.Prototype
                 return;
 
             StreamsGrid.SelectedItem = clickedRow.Item;
-            _playStream(stream.Url);
+            _playStream(stream);
         }
 
         private void AddToLibraryButton_Click(object sender, RoutedEventArgs e)
