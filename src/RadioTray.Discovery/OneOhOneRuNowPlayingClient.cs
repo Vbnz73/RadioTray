@@ -37,7 +37,7 @@ namespace RadioTray.Discovery
             }
         }
 
-        internal static string GetChannelId(Uri streamUri)
+        public static string GetChannelId(Uri streamUri)
         {
             if (streamUri == null ||
                 !(streamUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
