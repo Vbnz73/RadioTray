@@ -19,6 +19,15 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public void GetChannelId_UsesStationWebsiteWhenAudioHostIsDifferent()
+        {
+            var stream = new Uri("https://audio.example.net/live/channel-aac");
+            var stationWebsite = new Uri("https://101.ru/channel/448");
+
+            Assert.AreEqual("448", OneOhOneRuNowPlayingClient.GetChannelId(stream, stationWebsite));
+        }
+
+        [TestMethod]
         public void ParseCurrent_UsesFirstHistoryItemAndReadsTalkShowHost()
         {
             const string html = @"<ul>
