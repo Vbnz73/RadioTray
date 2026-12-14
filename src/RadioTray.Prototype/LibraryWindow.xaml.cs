@@ -317,7 +317,7 @@ namespace RadioTray.Prototype
                 return;
             }
 
-            _playStream(stream.Url);
+            _playStream(stream);
         }
 
         private void FavoriteButton_Click(object sender, RoutedEventArgs e)
@@ -394,7 +394,7 @@ namespace RadioTray.Prototype
             playItem.Click += (sender, args) =>
             {
                 var stream = (StreamsGrid.SelectedItem as StreamListItem)?.Stream;
-                if (stream != null) _playStream(stream.Url);
+                if (stream != null) _playStream(stream);
             };
             streamMenu.Items.Add(playItem);
             StreamsGrid.ContextMenu = streamMenu;
