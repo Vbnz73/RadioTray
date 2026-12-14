@@ -54,7 +54,8 @@ namespace RadioTray.Discovery
                 apiUri,
                 context.Options.MaxPageBytes,
                 cancellationToken,
-                context.Budget.TryBeginRequest).ConfigureAwait(false);
+                context.Budget.TryBeginRequest,
+                hopUri => Is101Host(hopUri.Host)).ConfigureAwait(false);
 
             return ParseServerList(document.GetText(), context.PageUri, channelId);
         }
