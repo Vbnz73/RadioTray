@@ -34,13 +34,13 @@ namespace RadioTray.Discovery.Tests
             string? capturedAuthorization = null;
             string? capturedUserAgent = null;
             string? capturedBody = null;
-            var handler = new StubHandler(request =>
+            var handler = new AsyncStubHandler(async request =>
             {
                 capturedMethod = request.Method;
                 capturedUri = request.RequestUri!.AbsoluteUri;
                 capturedAuthorization = request.Headers.Authorization?.ToString();
                 capturedUserAgent = request.Headers.UserAgent.ToString();
-                capturedBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                capturedBody = await request.Content!.ReadAsStringAsync().ConfigureAwait(false);
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(
@@ -173,6 +173,22 @@ namespace RadioTray.Discovery.Tests
             }
 
             Assert.Fail($"Expected exception {typeof(TException).Name} was not thrown.");
+        }
+
+        private sealed class AsyncStubHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, Task<HttpResponseMessage>> _responseFactory;
+
+            public AsyncStubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responseFactory)
+            {
+                _responseFactory = responseFactory;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                return _responseFactory(request);
+            }
         }
 
         private sealed class StubHandler : HttpMessageHandler
