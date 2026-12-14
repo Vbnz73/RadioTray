@@ -36,7 +36,7 @@ namespace RadioTray.Discovery
             }
         }
 
-        internal static StreamNowPlaying? ParseCurrent(string html)
+        public static StreamNowPlaying? ParseCurrent(string html)
         {
             if (string.IsNullOrWhiteSpace(html))
                 return null;
