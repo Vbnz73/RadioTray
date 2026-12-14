@@ -48,7 +48,7 @@ namespace RadioTray.Discovery
                 .Replace("\\'", "'")
                 .Trim('\0', ' ', '\r', '\n', '\t');
 
-            if (value.Length == 0)
+            if (value.Length == 0 || IsTechnicalValue(value))
                 return null;
 
             // Обычно музыка передаётся как "Исполнитель - Название".
@@ -72,6 +72,24 @@ namespace RadioTray.Discovery
                 Title = value,
                 Source = "ICY"
             };
+        }
+
+        private static bool IsTechnicalValue(string value)
+        {
+            var candidate = value.Trim();
+            if (candidate.StartsWith("{", StringComparison.Ordinal) ||
+                candidate.StartsWith("[", StringComparison.Ordinal))
+                return true;
+
+            var lower = candidate.ToLowerInvariant();
+            return lower.EndsWith(".m3u8", StringComparison.Ordinal) ||
+                   lower.EndsWith(".m3u", StringComparison.Ordinal) ||
+                   lower.EndsWith(".aacp", StringComparison.Ordinal) ||
+                   lower.EndsWith(".mp3", StringComparison.Ordinal) ||
+                   lower.EndsWith(".aac", StringComparison.Ordinal) ||
+                   lower.EndsWith(".ogg", StringComparison.Ordinal) ||
+                   lower.EndsWith(".opus", StringComparison.Ordinal) ||
+                   lower.EndsWith(".pls", StringComparison.Ordinal);
         }
 
         /// <summary>
