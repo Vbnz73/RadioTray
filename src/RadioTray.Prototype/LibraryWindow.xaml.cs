@@ -11,10 +11,10 @@ namespace RadioTray.Prototype
     public partial class LibraryWindow : Window
     {
         private readonly RadioLibraryService _service;
-        private readonly Action<string> _playStream;
+        private readonly Action<StreamEndpoint> _playStream;
         private bool _loading;
 
-        public LibraryWindow(RadioLibraryService service, Action<string> playStream, bool favoritesOnly = false)
+        public LibraryWindow(RadioLibraryService service, Action<StreamEndpoint> playStream, bool favoritesOnly = false)
         {
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _playStream = playStream ?? throw new ArgumentNullException(nameof(playStream));
@@ -299,7 +299,7 @@ namespace RadioTray.Prototype
             if (stream == null)
                 return;
 
-            _playStream(stream.Url);
+            _playStream(stream);
             e.Handled = true;
         }
 
