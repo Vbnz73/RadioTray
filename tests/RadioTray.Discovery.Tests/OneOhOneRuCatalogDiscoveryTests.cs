@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -52,9 +53,9 @@ namespace RadioTray.Discovery.Tests
 
             Assert.IsTrue(result.Session.Candidates.Count > 0,
                 "The 101.ru home page should lead to at least one playable channel.");
-            Assert.IsTrue(result.Session.Candidates.Exists(candidate =>
+            Assert.IsTrue(result.Session.Candidates.Any(candidate =>
                 candidate.Name == "Comedy Radio. Женский Стендап" &&
-                candidate.Streams.Exists(stream =>
+                candidate.Streams.Any(stream =>
                     stream.Url == "https://pub0102.101.ru:8443/stream/pro/aac/64/448")));
         }
     }
