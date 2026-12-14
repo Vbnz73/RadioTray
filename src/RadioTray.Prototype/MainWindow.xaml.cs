@@ -46,6 +46,7 @@ namespace RadioTray.Prototype
         // Общий опрос внешних источников Now Playing; потоковые метаданные LibVLC обрабатываются отдельно.
         private static readonly HttpClient _metadataHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         private readonly KuzbassFmNowPlayingClient _kuzbassNowPlayingClient = new KuzbassFmNowPlayingClient(_metadataHttp);
+        private readonly OneOhOneRuNowPlayingClient _oneOhOneRuNowPlayingClient = new OneOhOneRuNowPlayingClient(_metadataHttp);
         private readonly DispatcherTimer _metadataTimer = new DispatcherTimer();
         private Uri _activeStreamUri;
         private int _metadataRequestId;
@@ -565,8 +566,7 @@ namespace RadioTray.Prototype
             _metadataTimer.Stop();
             Interlocked.Increment(ref _metadataRequestId);
 
-            if (streamUri == null ||
-                !string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase))
+            if (!IsSupportedProvider(streamUri))
                 return;
 
             _ = RefreshProviderMetadataAsync();
@@ -576,14 +576,19 @@ namespace RadioTray.Prototype
         private async Task RefreshProviderMetadataAsync()
         {
             var streamUri = _activeStreamUri;
-            if (streamUri == null ||
-                !string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase))
+            if (!IsSupportedProvider(streamUri))
                 return;
 
             var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
+            var providerName = string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase)
+                ? "KuzbassFM"
+                : "101.ru";
             try
             {
-                var nowPlaying = await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None);
+                var nowPlaying = providerName == "KuzbassFM"
+                    ? await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None)
+                    : await _oneOhOneRuNowPlayingClient.GetCurrentAsync(streamUri, CancellationToken.None);
+
                 if (nowPlaying == null || string.IsNullOrWhiteSpace(nowPlaying.DisplayText) ||
                     requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
                     !ReferenceEquals(streamUri, _activeStreamUri))
@@ -597,7 +602,7 @@ namespace RadioTray.Prototype
                         UpdateNowPlaying(
                             FirstNonEmpty(nowPlaying.Station, _currentStationName),
                             nowPlaying.DisplayText);
-                        WriteLog(AppLogLevel.Info, "Metadata/KuzbassFM",
+                        WriteLog(AppLogLevel.Info, "Metadata/" + providerName,
                             "Получены данные эфира: " + nowPlaying.DisplayText);
                     }
                 }));
@@ -606,9 +611,18 @@ namespace RadioTray.Prototype
             {
                 if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
                     ReferenceEquals(streamUri, _activeStreamUri))
-                    WriteLog(AppLogLevel.Warning, "Metadata/KuzbassFM",
+                    WriteLog(AppLogLevel.Warning, "Metadata/" + providerName,
                         "Не удалось получить данные текущего эфира: " + ex.Message);
             }
+        }
+
+        private static bool IsSupportedProvider(Uri streamUri)
+        {
+            if (streamUri == null)
+                return false;
+
+            return string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase) ||
+                   OneOhOneRuNowPlayingClient.GetChannelId(streamUri) != null;
         }
 
         // LibVLC выдаёт событие при изменении метаданных эфира (например ICY).
