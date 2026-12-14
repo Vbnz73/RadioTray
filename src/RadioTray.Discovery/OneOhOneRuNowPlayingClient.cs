@@ -49,15 +49,32 @@ namespace RadioTray.Discovery
 
         public static string GetChannelId(Uri streamUri, Uri stationWebsiteUri)
         {
-            if (streamUri == null ||
-                !(streamUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
-                  streamUri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase)))
+            if (streamUri == null)
                 return null;
 
-            var last = streamUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
-            return !string.IsNullOrWhiteSpace(last) && Regex.IsMatch(last, @"^\d+$")
-                ? last
-                : null;
+            var streamIs101 = streamUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
+                              streamUri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase);
+            var websiteIs101 = stationWebsiteUri != null &&
+                               (stationWebsiteUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
+                                stationWebsiteUri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase));
+
+            // Сначала пробуем ID из технического URL самого потока.
+            if (streamIs101)
+            {
+                var streamLast = streamUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
+                if (!string.IsNullOrWhiteSpace(streamLast) && Regex.IsMatch(streamLast, @"^\d+$"))
+                    return streamLast;
+            }
+
+            // Адрес аудиосервера может быть на другом домене. Тогда ID берём с сайта станции.
+            if (websiteIs101)
+            {
+                var websiteLast = stationWebsiteUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
+                if (!string.IsNullOrWhiteSpace(websiteLast) && Regex.IsMatch(websiteLast, @"^\d+$"))
+                    return websiteLast;
+            }
+
+            return null;
         }
 
         public static StreamNowPlaying? ParseCurrent(string html)
