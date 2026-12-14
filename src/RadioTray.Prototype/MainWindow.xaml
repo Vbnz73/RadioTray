@@ -22,6 +22,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -74,12 +75,19 @@
             </StackPanel>
         </Border>
         <Border Grid.Row="3" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+            <StackPanel>
+                <TextBlock Text="Сейчас играет" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,8"/>
+                <TextBlock x:Name="CurrentStationText" Text="Радиостанция не выбрана" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="CurrentTrackText" Text="Здесь появится название композиции или потока" FontSize="13" Foreground="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </Border>
+        <Border Grid.Row="4" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
             <DockPanel>
                 <TextBlock Text="Состояние" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" DockPanel.Dock="Left" Margin="0,0,16,0"/>
                 <TextBlock x:Name="StatusText" Text="Инициализация аудиодвижка…" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" TextWrapping="Wrap"/>
             </DockPanel>
         </Border>
-        <Border Grid.Row="4" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
+        <Border Grid.Row="5" Background="{DynamicResource SurfaceBackground}" CornerRadius="10" Padding="18" Margin="0,0,0,14">
             <DockPanel>
                 <TextBlock Text="Диагностика LibVLC" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource TextSecondary}" DockPanel.Dock="Top" Margin="0,0,0,10"/>
                 <TextBox x:Name="LogTextBox" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
@@ -87,7 +95,7 @@
                          Background="{DynamicResource LogBackground}" Foreground="{DynamicResource LogForeground}" BorderThickness="0" Padding="10"/>
             </DockPanel>
         </Border>
-        <TextBlock Grid.Row="5" Text="Закрытие окна скрывает RadioTray в трей. Для полного выхода используйте меню значка рядом с часами."
+        <TextBlock Grid.Row="6" Text="Закрытие окна скрывает RadioTray в трей. Для полного выхода используйте меню значка рядом с часами."
                    FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
     </Grid>
 </Window>
