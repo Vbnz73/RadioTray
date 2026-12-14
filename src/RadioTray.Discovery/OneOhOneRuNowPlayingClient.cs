@@ -1,0 +1,88 @@
+using AngleSharp.Html.Parser;
+using System;
+using System.Linq;
+using System.Net.Http;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RadioTray.Discovery
+{
+    /// <summary>
+    /// Получает последний элемент истории эфира 101.ru для ID канала из URL потока.
+    /// На 101.ru один элемент может быть музыкальной композицией или разговорным фрагментом.
+    /// </summary>
+    public sealed class OneOhOneRuNowPlayingClient
+    {
+        private readonly HttpClient _http;
+
+        public OneOhOneRuNowPlayingClient(HttpClient httpClient)
+        {
+            _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        }
+
+        public async Task<StreamNowPlaying?> GetCurrentAsync(Uri streamUri, CancellationToken cancellationToken)
+        {
+            var channelId = GetChannelId(streamUri);
+            if (channelId == null)
+                return null;
+
+            var endpoint = new Uri("https://101.ru/radio-history/id/" + channelId + "/type/channel/count/20");
+            using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
+            using (var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                var html = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                return ParseCurrent(html);
+            }
+        }
+
+        internal static string GetChannelId(Uri streamUri)
+        {
+            if (streamUri == null ||
+                !(streamUri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
+                  streamUri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase)))
+                return null;
+
+            var last = streamUri.AbsolutePath.TrimEnd('/').Split('/').LastOrDefault();
+            return !string.IsNullOrWhiteSpace(last) && Regex.IsMatch(last, @"^\\d+$")
+                ? last
+                : null;
+        }
+
+        internal static StreamNowPlaying? ParseCurrent(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html))
+                return null;
+
+            var document = new HtmlParser().ParseDocument(html);
+            var firstItem = document.QuerySelector("li.grid__item");
+            if (firstItem == null)
+                return null;
+
+            var title = Clean(firstItem.QuerySelector(".grid__title [itemprop='name']")?.TextContent)
+                ?? Clean(firstItem.QuerySelector(".grid__title")?.TextContent);
+            var artist = Clean(firstItem.QuerySelector(".grid__desc [itemprop='name']")?.TextContent)
+                ?? Clean(firstItem.QuerySelector(".grid__desc")?.TextContent);
+
+            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(artist))
+                return null;
+
+            return new StreamNowPlaying
+            {
+                Station = "101.ru",
+                Artist = artist,
+                Title = title,
+                Source = "101.ru radio history"
+            };
+        }
+
+        private static string Clean(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            return Regex.Replace(value, @"\\s+", " ").Trim();
+        }
+    }
+}
