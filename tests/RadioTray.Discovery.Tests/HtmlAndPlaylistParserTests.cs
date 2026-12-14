@@ -54,6 +54,24 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public void HtmlParserIgnores101RuPlayerControlAttributesAsStreamUrls()
+        {
+            const string html = @"<html><body>
+<a href=""/radio/channel/448"">Comedy Radio. Женский Стендап</a>
+<audio data-player=""main-player""
+       data-playlist=""/api/channel/getListServersChannel/448""
+       data-prefixchannel=""channelchannel""
+       data-idstation=""448""
+       data-source=""websockets""
+       data-pause=""true""></audio>
+</body></html>";
+
+            var results = new HtmlDiscoveryParser().Parse(html, new Uri("https://101.ru/radio/channel/448"));
+
+            Assert.AreEqual(0, results.Count);
+        }
+
+        [TestMethod]
         public void HtmlParserUsesDescriptiveLinkTextAsStationName()
         {
             const string html = @"<html><head><title>Radio Directory</title></head><body>
