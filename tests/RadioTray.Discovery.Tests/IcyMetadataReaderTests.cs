@@ -40,7 +40,7 @@ namespace RadioTray.Discovery.Tests
         [TestMethod]
         public void ParseMetadataBlock_IgnoresServiceJsonInsteadOfShowingItAsTrack()
         {
-            var result = IcyMetadataReader.ParseMetadataBlock("StreamTitle='{\\"status\\":1,\\"message\\":\\"Ok\\"}';");
+            var result = IcyMetadataReader.ParseMetadataBlock("StreamTitle='{\"status\":1,\"message\":\"Ok\"}';");
 
             Assert.IsNull(result);
         }
