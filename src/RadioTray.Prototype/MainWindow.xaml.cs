@@ -463,7 +463,7 @@ namespace RadioTray.Prototype
                         media.MetaChanged += _currentMediaMetaHandler;
                         _currentMedia = media;
                         _currentStationName = GuessStationName(uri);
-                        _currentStreamFallback = uri.Host;
+                        _currentStreamFallback = "Эфир: " + _currentStationName;
                         Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(_currentStationName, "Получение информации о потоке…")));
                         if (!_mediaPlayer.Play(media))
                         {
@@ -573,7 +573,23 @@ namespace RadioTray.Prototype
         private static string GuessStationName(Uri uri)
         {
             if (uri == null) return "Интернет-радио";
-            var host = uri.Host;
+
+            var host = uri.Host ?? string.Empty;
+            var path = uri.AbsolutePath ?? string.Empty;
+
+            // Radio Record использует отдельные адреса для тематических каналов.
+            if (host.EndsWith("hostingradio.ru", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("radiorecord.ru", StringComparison.OrdinalIgnoreCase))
+            {
+                if (path.IndexOf("deep", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "Radio Record — Deep";
+                if (path.IndexOf("chill", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "Radio Record — Chill";
+                if (path.IndexOf("dance", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "Radio Record — Dance";
+                return "Radio Record";
+            }
+
             return host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host.Substring(4) : host;
         }
 
