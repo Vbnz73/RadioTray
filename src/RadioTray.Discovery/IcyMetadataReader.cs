@@ -17,7 +17,7 @@ namespace RadioTray.Discovery
     public sealed class IcyMetadataReader
     {
         private static readonly Regex StreamTitlePattern = new Regex(
-            @"(?:^|;)\\s*StreamTitle\\s*=\\s*'(?<value>(?:\\\\'|[^'])*)'",
+            @"(?:^|;)\s*StreamTitle\s*=\s*'(?<value>(?:\\'|[^'])*)'",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly HttpClient _http;
@@ -46,8 +46,7 @@ namespace RadioTray.Discovery
 
             var value = match.Groups["value"].Value
                 .Replace("\\'", "'")
-                .Replace("\\0", string.Empty)
-                .Trim();
+                .Trim('\0', ' ', '\r', '\n', '\t');
 
             if (value.Length == 0)
                 return null;
