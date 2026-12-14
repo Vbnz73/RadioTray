@@ -43,10 +43,10 @@ namespace RadioTray.Prototype
         private DispatcherTimer _logTimer;
         // Все операции LibVLC над текущим Media выполняются последовательно в фоне.
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
-        // Дополнительный источник Now Playing для Radio Record.
-        private static readonly HttpClient _nowPlayingHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        private readonly RadioRecordNowPlayingClient _radioRecordClient = new RadioRecordNowPlayingClient(_nowPlayingHttp);
-        private readonly DispatcherTimer _radioRecordTimer = new DispatcherTimer();
+        // Общий опрос внешних источников Now Playing; потоковые метаданные LibVLC обрабатываются отдельно.
+        private static readonly HttpClient _metadataHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        private readonly KuzbassFmNowPlayingClient _kuzbassNowPlayingClient = new KuzbassFmNowPlayingClient(_metadataHttp);
+        private readonly DispatcherTimer _metadataTimer = new DispatcherTimer();
         private Uri _activeStreamUri;
         private int _metadataRequestId;
         private int _playbackRequestId;
@@ -64,8 +64,8 @@ namespace RadioTray.Prototype
             InitializeComponent();
             WindowLayoutManager.Attach(this, "Main");
             InitializeLogTimer();
-            _radioRecordTimer.Interval = TimeSpan.FromSeconds(20);
-            _radioRecordTimer.Tick += async (sender, args) => await RefreshRadioRecordMetadataAsync();
+            _metadataTimer.Interval = TimeSpan.FromSeconds(15);
+            _metadataTimer.Tick += async (sender, args) => await RefreshProviderMetadataAsync();
             InitializeTray();
         }
 
@@ -552,58 +552,62 @@ namespace RadioTray.Prototype
             Interlocked.Increment(ref _metadataRequestId);
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                _radioRecordTimer.Stop();
+                _metadataTimer.Stop();
                 UpdateNowPlaying("Интернет-радио", "Воспроизведение остановлено");
             }));
             Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup));
         }
 
-        // Radio Record не всегда передаёт Now Playing стандартными метаданными потока.
-        // В таком случае опрашиваем публичный API сайта и обновляем тот же общий экран.
+        // Источники без стандартных метаданных потока подключаются отдельными адаптерами.
+        // Сейчас здесь используется проверенный HTML-блок текущего эфира Kuzbass FM.
         private void StartMetadataLookup(Uri streamUri)
         {
-            _radioRecordTimer.Stop();
-            if (!IsRadioRecordHost(streamUri))
+            _metadataTimer.Stop();
+            Interlocked.Increment(ref _metadataRequestId);
+
+            if (streamUri == null ||
+                !string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase))
                 return;
 
-            Interlocked.Increment(ref _metadataRequestId);
-            _ = RefreshRadioRecordMetadataAsync();
-            _radioRecordTimer.Start();
+            _ = RefreshProviderMetadataAsync();
+            _metadataTimer.Start();
         }
 
-        private async Task RefreshRadioRecordMetadataAsync()
+        private async Task RefreshProviderMetadataAsync()
         {
             var streamUri = _activeStreamUri;
-            if (streamUri == null)
+            if (streamUri == null ||
+                !string.Equals(streamUri.Host, "kuzbassfm.ru", StringComparison.OrdinalIgnoreCase))
                 return;
 
             var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
             try
             {
-                var station = await _radioRecordClient.FindForStreamAsync(streamUri, CancellationToken.None);
-                if (station == null || requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
+                var nowPlaying = await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None);
+                if (nowPlaying == null || string.IsNullOrWhiteSpace(nowPlaying.DisplayText) ||
+                    requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
                     !ReferenceEquals(streamUri, _activeStreamUri))
-                    return;
-
-                var track = station.DisplayText;
-                if (string.IsNullOrWhiteSpace(track) ||
-                    track == "Информация о композиции недоступна")
                     return;
 
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
                         ReferenceEquals(streamUri, _activeStreamUri))
-                        UpdateNowPlaying(FirstNonEmpty(station.Name, _currentStationName), track);
+                    {
+                        UpdateNowPlaying(
+                            FirstNonEmpty(nowPlaying.Station, _currentStationName),
+                            nowPlaying.DisplayText);
+                        WriteLog(AppLogLevel.Info, "Metadata/KuzbassFM",
+                            "Получены данные эфира: " + nowPlaying.DisplayText);
+                    }
                 }));
             }
             catch (Exception ex)
             {
-                // Не пишем ошибку от предыдущего потока после переключения на другую станцию.
                 if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
                     ReferenceEquals(streamUri, _activeStreamUri))
-                    WriteLog(AppLogLevel.Warning, "Metadata/RadioRecord",
-                        "Не удалось обновить Now Playing через Radio Record API: " + ex.Message);
+                    WriteLog(AppLogLevel.Warning, "Metadata/KuzbassFM",
+                        "Не удалось получить данные текущего эфира: " + ex.Message);
             }
         }
 
@@ -627,7 +631,16 @@ namespace RadioTray.Prototype
             var track = !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title)
                 ? artist.Trim() + " — " + title.Trim()
                 : FirstNonEmpty(title, artist, fallback, "Название потока недоступно");
-            Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(station, track)));
+
+            if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(artist))
+                WriteLog(AppLogLevel.Info, "Metadata/LibVLC",
+                    "Метаданные потока (" + (e == null ? "Playing" : e.MetadataType.ToString()) + "): " + track);
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ReferenceEquals(media, _currentMedia))
+                    UpdateNowPlaying(station, track);
+            }));
         }
 
         private static string FirstNonEmpty(params string[] values)
@@ -779,7 +792,7 @@ namespace RadioTray.Prototype
                     _nowPlayingWindow.Close();
                     _nowPlayingWindow = null;
                 }
-                _radioRecordTimer.Stop();
+                _metadataTimer.Stop();
                 if (_logTimer != null)
                 {
                     _logTimer.Stop();
