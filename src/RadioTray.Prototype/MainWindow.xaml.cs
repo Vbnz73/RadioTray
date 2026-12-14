@@ -475,7 +475,7 @@ namespace RadioTray.Prototype
                         _activeStreamUri = uri;
                         _currentStreamFallback = "Эфир: " + _currentStationName;
                         Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(_currentStationName, "Получение информации о потоке…")));
-                        StartMetadataLookup(uri);
+                        Dispatcher.BeginInvoke(new Action(() => StartMetadataLookup(uri)));
                         if (!_mediaPlayer.Play(media))
                         {
                             _currentMedia = null;
@@ -550,8 +550,11 @@ namespace RadioTray.Prototype
             _currentStreamFallback = null;
             _activeStreamUri = null;
             Interlocked.Increment(ref _metadataRequestId);
-            _radioRecordTimer.Stop();
-            Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying("Интернет-радио", "Воспроизведение остановлено")));
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _radioRecordTimer.Stop();
+                UpdateNowPlaying("Интернет-радио", "Воспроизведение остановлено");
+            }));
             Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup));
         }
 
