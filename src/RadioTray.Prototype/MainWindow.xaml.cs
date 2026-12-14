@@ -46,6 +46,10 @@ namespace RadioTray.Prototype
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
         // Общий опрос внешних источников Now Playing; потоковые метаданные LibVLC обрабатываются отдельно.
         private static readonly HttpClient _metadataHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        // ICY-соединение долго живёт и не должно обрываться общим коротким тайм-аутом API-запросов.
+        private static readonly HttpClient _icyHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        private readonly IcyMetadataReader _icyMetadataReader = new IcyMetadataReader(_icyHttp);
+        private CancellationTokenSource _icyMetadataCts;
         private readonly KuzbassFmNowPlayingClient _kuzbassNowPlayingClient = new KuzbassFmNowPlayingClient(_metadataHttp);
         private readonly OneOhOneRuNowPlayingClient _oneOhOneRuNowPlayingClient = new OneOhOneRuNowPlayingClient(_metadataHttp);
         private readonly DispatcherTimer _metadataTimer = new DispatcherTimer();
@@ -566,6 +570,12 @@ namespace RadioTray.Prototype
             _activeStreamEndpoint = null;
             _activeStationWebsiteUrl = null;
             Interlocked.Increment(ref _metadataRequestId);
+            if (_icyMetadataCts != null)
+            {
+                _icyMetadataCts.Cancel();
+                _icyMetadataCts.Dispose();
+                _icyMetadataCts = null;
+            }
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 _metadataTimer.Stop();
@@ -581,52 +591,61 @@ namespace RadioTray.Prototype
             _metadataTimer.Stop();
             Interlocked.Increment(ref _metadataRequestId);
 
-            if (!IsSupportedProvider(streamUri, _activeStationWebsiteUrl))
-                return;
+            // Отменяем читатель предыдущего потока до запуска нового.
+            if (_icyMetadataCts != null)
+            {
+                _icyMetadataCts.Cancel();
+                _icyMetadataCts.Dispose();
+                _icyMetadataCts = null;
+            }
 
-            _ = RefreshProviderMetadataAsync();
-            _metadataTimer.Start();
+            // Универсальный источник: ICY StreamTitle. Он работает для любых станций,
+            // если сервер действительно публикует ICY metadata.
+            _icyMetadataCts = new CancellationTokenSource();
+            _ = ReadIcyMetadataAsync(streamUri, _icyMetadataCts.Token);
+
+            // Дополнительные API/HTML-источники для станций, где ICY не содержит названия передачи.
+            if (IsSupportedProvider(streamUri, _activeStationWebsiteUrl))
+            {
+                _ = RefreshProviderMetadataAsync();
+                _metadataTimer.Start();
+            }
         }
 
-        private async Task RefreshProviderMetadataAsync()
+        private async Task ReadIcyMetadataAsync(Uri streamUri, CancellationToken cancellationToken)
         {
-            var streamUri = _activeStreamUri;
-            var stationWebsiteUrl = _activeStationWebsiteUrl;
-            if (!IsSupportedProvider(streamUri, stationWebsiteUrl))
-                return;
-
-            var requestId = Interlocked.CompareExchange(ref _metadataRequestId, 0, 0);
-            var providerName = IsKuzbassProvider(streamUri, stationWebsiteUrl) ? "KuzbassFM" : "101.ru";
             try
             {
-                var nowPlaying = providerName == "KuzbassFM"
-                    ? await _kuzbassNowPlayingClient.GetCurrentAsync(CancellationToken.None)
-                    : await _oneOhOneRuNowPlayingClient.GetCurrentAsync(streamUri, TryCreateUri(stationWebsiteUrl), CancellationToken.None);
-
-                if (nowPlaying == null || string.IsNullOrWhiteSpace(nowPlaying.DisplayText) ||
-                    requestId != Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) ||
-                    !ReferenceEquals(streamUri, _activeStreamUri))
-                    return;
-
-                Dispatcher.BeginInvoke(new Action(() =>
+                await _icyMetadataReader.ReadAsync(streamUri, metadata =>
                 {
-                    if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
-                        ReferenceEquals(streamUri, _activeStreamUri))
+                    if (cancellationToken.IsCancellationRequested ||
+                        !ReferenceEquals(streamUri, _activeStreamUri))
+                        return;
+
+                    Dispatcher.BeginInvoke(new Action(() =>
                     {
+                        if (cancellationToken.IsCancellationRequested ||
+                            !ReferenceEquals(streamUri, _activeStreamUri))
+                            return;
+
                         UpdateNowPlaying(
-                            FirstNonEmpty(nowPlaying.Station, _currentStationName),
-                            nowPlaying.DisplayText);
-                        WriteLog(AppLogLevel.Info, "Metadata/" + providerName,
-                            "Получены данные эфира: " + nowPlaying.DisplayText);
-                    }
-                }));
+                            _currentStationName,
+                            metadata.DisplayText);
+                        WriteLog(AppLogLevel.Info, "Metadata/ICY",
+                            "Получены потоковые метаданные: " + metadata.DisplayText);
+                    }));
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Ожидаемая ситуация при переключении или остановке потока.
             }
             catch (Exception ex)
             {
-                if (requestId == Interlocked.CompareExchange(ref _metadataRequestId, 0, 0) &&
+                if (!cancellationToken.IsCancellationRequested &&
                     ReferenceEquals(streamUri, _activeStreamUri))
-                    WriteLog(AppLogLevel.Warning, "Metadata/" + providerName,
-                        "Не удалось получить данные текущего эфира: " + ex.Message);
+                    WriteLog(AppLogLevel.Warning, "Metadata/ICY",
+                        "Не удалось прочитать ICY metadata: " + ex.Message);
             }
         }
 
