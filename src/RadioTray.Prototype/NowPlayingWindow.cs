@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace RadioTray.Prototype
 {
@@ -10,6 +11,8 @@ namespace RadioTray.Prototype
     {
         private readonly TextBlock _station;
         private readonly TextBlock _track;
+        private readonly DispatcherTimer _autoCloseTimer;
+        private bool _hasBeenShown;
 
         public NowPlayingWindow()
         {
@@ -32,14 +35,34 @@ namespace RadioTray.Prototype
                 Padding = new Thickness(16)
             };
             var stack = new StackPanel();
-            stack.Children.Add(new TextBlock
+            var header = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+            header.ColumnDefinitions.Add(new ColumnDefinition());
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.Children.Add(new TextBlock
             {
                 Text = "RADIOTRAY  •  СЕЙЧАС ИГРАЕТ",
                 Foreground = new SolidColorBrush(Color.FromRgb(151, 185, 157)),
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 7)
+                VerticalAlignment = VerticalAlignment.Center
             });
+            var closeButton = new Button
+            {
+                Content = "×",
+                Width = 24,
+                Height = 22,
+                Padding = new Thickness(0),
+                FontSize = 17,
+                Foreground = new SolidColorBrush(Color.FromRgb(210, 220, 213)),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = "Закрыть уведомление"
+            };
+            closeButton.Click += (sender, args) => HideNotification();
+            Grid.SetColumn(closeButton, 1);
+            header.Children.Add(closeButton);
+            stack.Children.Add(header);
             _station = new TextBlock
             {
                 Text = "Интернет-радио",
@@ -60,6 +83,9 @@ namespace RadioTray.Prototype
             stack.Children.Add(_track);
             panel.Child = stack;
             Content = panel;
+
+            _autoCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            _autoCloseTimer.Tick += (sender, args) => HideNotification();
         }
 
         public void UpdateInfo(string station, string track)
@@ -69,8 +95,18 @@ namespace RadioTray.Prototype
                 Dispatcher.BeginInvoke(new Action(() => UpdateInfo(station, track)));
                 return;
             }
-            _station.Text = string.IsNullOrWhiteSpace(station) ? "Интернет-радио" : station;
-            _track.Text = string.IsNullOrWhiteSpace(track) ? "Название потока недоступно" : track;
+            var nextStation = string.IsNullOrWhiteSpace(station) ? "Интернет-радио" : station;
+            var nextTrack = string.IsNullOrWhiteSpace(track) ? "Название потока недоступно" : track;
+            var changed = !string.Equals(_station.Text, nextStation, StringComparison.Ordinal) ||
+                          !string.Equals(_track.Text, nextTrack, StringComparison.Ordinal);
+            _station.Text = nextStation;
+            _track.Text = nextTrack;
+
+            // Новая композиция снова показывает уведомление; повтор того же текста — нет.
+            if (changed && _hasBeenShown)
+                ShowNearTray();
+            else if (IsVisible)
+                RestartAutoCloseTimer();
         }
 
         public void ShowNearTray()
@@ -79,6 +115,26 @@ namespace RadioTray.Prototype
             Left = Math.Max(area.Left, area.Right - Width - 12);
             Top = Math.Max(area.Top, area.Bottom - Height - 12);
             if (!IsVisible) Show();
+            _hasBeenShown = true;
+            RestartAutoCloseTimer();
+        }
+
+        private void RestartAutoCloseTimer()
+        {
+            _autoCloseTimer.Stop();
+            _autoCloseTimer.Start();
+        }
+
+        private void HideNotification()
+        {
+            _autoCloseTimer.Stop();
+            Hide();
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            _autoCloseTimer.Stop();
+            base.OnClosed(e);
         }
     }
 }
