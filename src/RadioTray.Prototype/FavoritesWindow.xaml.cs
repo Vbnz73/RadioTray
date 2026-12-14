@@ -12,14 +12,14 @@ namespace RadioTray.Prototype
     {
         private readonly RadioLibraryService _service;
         private readonly Guid _profileId;
-        private readonly Action<string> _playStream;
+        private readonly Action<StreamEndpoint> _playStream;
         private readonly Action<Guid> _openStationInLibrary;
         private readonly Action<Site, bool> _openSite;
         private List<FavoriteRow> _allRows = new List<FavoriteRow>();
         private List<StationFavoriteRow> _stationRows = new List<StationFavoriteRow>();
         private List<SiteFavoriteRow> _siteRows = new List<SiteFavoriteRow>();
 
-        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<string> playStream, Action<Guid> openStationInLibrary, Action<Site, bool> openSite)
+        public FavoritesWindow(RadioLibraryService service, Guid profileId, Action<StreamEndpoint> playStream, Action<Guid> openStationInLibrary, Action<Site, bool> openSite)
         {
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _profileId = profileId;
@@ -102,7 +102,7 @@ namespace RadioTray.Prototype
                 MessageBox.Show("Выберите поток.", "RadioTray", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            _playStream(SelectedFavorite.Stream.Url);
+            _playStream(SelectedFavorite.Stream);
         }
 
         private void FavoritesGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -111,7 +111,7 @@ namespace RadioTray.Prototype
             if (row?.Item is FavoriteRow favorite)
             {
                 FavoritesGrid.SelectedItem = favorite;
-                _playStream(favorite.Stream.Url);
+                _playStream(favorite.Stream);
             }
         }
 
