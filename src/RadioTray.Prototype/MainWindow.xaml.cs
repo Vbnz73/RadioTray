@@ -24,6 +24,9 @@ namespace RadioTray.Prototype
         private MediaPlayer _mediaPlayer;
         private Media _currentMedia;
         private VisualizerWindow _visualizerWindow;
+        private NowPlayingWindow _nowPlayingWindow;
+        private string _currentStationName;
+        private string _currentStreamFallback;
         private Forms.NotifyIcon _trayIcon;
         private System.Drawing.Icon _trayAppIcon;
         private bool _ownsTrayAppIcon;
@@ -271,9 +274,9 @@ namespace RadioTray.Prototype
 
                 _libVlc.Log += OnLibVlcLog;
 
-                _mediaPlayer.Playing += (sender, args) => SetStatus("Воспроизведение");
+                _mediaPlayer.Playing += (sender, args) => { SetStatus("Воспроизведение"); Dispatcher.BeginInvoke(new Action(ShowNowPlayingPopup)); };
                 _mediaPlayer.Paused += (sender, args) => SetStatus("Пауза");
-                _mediaPlayer.Stopped += (sender, args) => SetStatus("Остановлено");
+                _mediaPlayer.Stopped += (sender, args) => { SetStatus("Остановлено"); Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup)); };
                 _mediaPlayer.EndReached += (sender, args) => SetStatus("Поток завершился");
                 _mediaPlayer.EncounteredError += (sender, args) =>
                 {
@@ -455,7 +458,11 @@ namespace RadioTray.Prototype
 
                         var media = new Media(_libVlc, uri);
                         media.AddOption(":network-caching=1000");
+                        media.MetaChanged += CurrentMedia_MetaChanged;
                         _currentMedia = media;
+                        _currentStationName = GuessStationName(uri);
+                        _currentStreamFallback = uri.Host;
+                        Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(_currentStationName, "Получение информации о потоке…")));
                         if (!_mediaPlayer.Play(media))
                         {
                             _currentMedia = null;
@@ -518,12 +525,81 @@ namespace RadioTray.Prototype
         {
             if (_mediaPlayer != null)
                 _mediaPlayer.Stop();
-
             if (_currentMedia != null)
             {
+                _currentMedia.MetaChanged -= CurrentMedia_MetaChanged;
                 _currentMedia.Dispose();
                 _currentMedia = null;
             }
+            _currentStationName = null;
+            _currentStreamFallback = null;
+            Dispatcher.BeginInvoke(new Action(HideNowPlayingPopup));
+        }
+
+        // LibVLC выдаёт событие при изменении метаданных эфира (например ICY).
+        private void CurrentMedia_MetaChanged(object sender, MediaMetaChangedEventArgs e)
+        {
+            var media = sender as Media;
+            if (media == null || !ReferenceEquals(media, _currentMedia)) return;
+            string title = null;
+            string artist = null;
+            try
+            {
+                title = FirstNonEmpty(media.Meta(MetadataType.NowPlaying), media.Meta(MetadataType.Title));
+                artist = media.Meta(MetadataType.Artist);
+            }
+            catch (Exception ex)
+            {
+                WriteLog(AppLogLevel.Warning, "Metadata", "Не удалось прочитать метаданные: " + ex.Message);
+            }
+            var station = _currentStationName;
+            var fallback = _currentStreamFallback;
+            var track = !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title)
+                ? artist.Trim() + " — " + title.Trim()
+                : FirstNonEmpty(title, artist, fallback, "Название потока недоступно");
+            Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(station, track)));
+        }
+
+        private static string FirstNonEmpty(params string[] values)
+        {
+            foreach (var value in values)
+                if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+            return null;
+        }
+
+        private static string GuessStationName(Uri uri)
+        {
+            if (uri == null) return "Интернет-радио";
+            var host = uri.Host;
+            return host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host.Substring(4) : host;
+        }
+
+        private void UpdateNowPlaying(string station, string track)
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => UpdateNowPlaying(station, track)));
+                return;
+            }
+            var safeStation = FirstNonEmpty(station, "Интернет-радио");
+            var safeTrack = FirstNonEmpty(track, "Название потока недоступно");
+            CurrentStationText.Text = safeStation;
+            CurrentTrackText.Text = safeTrack;
+            if (_nowPlayingWindow != null) _nowPlayingWindow.UpdateInfo(safeStation, safeTrack);
+        }
+
+        private void ShowNowPlayingPopup()
+        {
+            if (_nowPlayingWindow == null) _nowPlayingWindow = new NowPlayingWindow();
+            _nowPlayingWindow.UpdateInfo(
+                FirstNonEmpty(_currentStationName, "Интернет-радио"),
+                FirstNonEmpty(CurrentTrackText.Text, "Получение информации о потоке…"));
+            _nowPlayingWindow.ShowNearTray();
+        }
+
+        private void HideNowPlayingPopup()
+        {
+            if (_nowPlayingWindow != null) _nowPlayingWindow.Hide();
         }
 
         private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -598,6 +674,11 @@ namespace RadioTray.Prototype
                 {
                     _visualizerWindow.Close();
                     _visualizerWindow = null;
+                }
+                if (_nowPlayingWindow != null)
+                {
+                    _nowPlayingWindow.Close();
+                    _nowPlayingWindow = null;
                 }
                 if (_logTimer != null)
                 {
