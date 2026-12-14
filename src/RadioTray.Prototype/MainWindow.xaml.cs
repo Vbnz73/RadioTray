@@ -705,7 +705,7 @@ namespace RadioTray.Prototype
             var hostIs101 = uri.Host.Equals("101.ru", StringComparison.OrdinalIgnoreCase) ||
                             uri.Host.EndsWith(".101.ru", StringComparison.OrdinalIgnoreCase);
             return hostIs101 && System.Text.RegularExpressions.Regex.IsMatch(
-                uri.AbsolutePath, @"/radio/channel/\\d+(?:/|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                uri.AbsolutePath, @"/radio/channel/\d+(?:/|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
 
         private static bool IsKuzbassProvider(Uri streamUri, string stationWebsiteUrl)
