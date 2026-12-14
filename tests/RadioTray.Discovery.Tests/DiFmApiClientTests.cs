@@ -29,10 +29,18 @@ namespace RadioTray.Discovery.Tests
         [TestMethod]
         public async Task CreateSessionAsync_PostsCredentialsAndBuildsSessionWithoutLoggingSecrets()
         {
-            HttpRequestMessage? captured = null;
+            HttpMethod? capturedMethod = null;
+            string? capturedUri = null;
+            string? capturedAuthorization = null;
+            string? capturedUserAgent = null;
+            string? capturedBody = null;
             var handler = new StubHandler(request =>
             {
-                captured = request;
+                capturedMethod = request.Method;
+                capturedUri = request.RequestUri!.AbsoluteUri;
+                capturedAuthorization = request.Headers.Authorization?.ToString();
+                capturedUserAgent = request.Headers.UserAgent.ToString();
+                capturedBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(
@@ -49,12 +57,11 @@ namespace RadioTray.Discovery.Tests
                 Assert.AreEqual(7654L, session.MemberId);
                 Assert.AreEqual("session-from-api", session.SessionKey);
                 Assert.AreEqual("RadioTray-Test/1.0", session.UserAgent);
-                Assert.AreEqual(HttpMethod.Post, captured!.Method);
-                Assert.AreEqual("https://api.audioaddict.com/v1/di/member_sessions", captured.RequestUri!.AbsoluteUri);
-                Assert.IsNotNull(captured.Headers.Authorization);
-                Assert.AreEqual("RadioTray-Test", captured.Headers.UserAgent.ToString().Split('/')[0]);
-                var body = await captured.Content!.ReadAsStringAsync();
-                using (var payload = JsonDocument.Parse(body))
+                Assert.AreEqual(HttpMethod.Post, capturedMethod);
+                Assert.AreEqual("https://api.audioaddict.com/v1/di/member_sessions", capturedUri);
+                Assert.IsFalse(string.IsNullOrWhiteSpace(capturedAuthorization));
+                Assert.AreEqual("RadioTray-Test/1.0", capturedUserAgent);
+                using (var payload = JsonDocument.Parse(capturedBody!))
                 {
                     var credentials = payload.RootElement.GetProperty("member_session");
                     Assert.AreEqual("listener@example.com", credentials.GetProperty("username").GetString());
