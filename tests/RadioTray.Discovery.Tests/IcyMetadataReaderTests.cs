@@ -38,6 +38,21 @@ namespace RadioTray.Discovery.Tests
         }
 
         [TestMethod]
+        public void ParseMetadataBlock_IgnoresServiceJsonInsteadOfShowingItAsTrack()
+        {
+            var result = IcyMetadataReader.ParseMetadataBlock("StreamTitle='{\\"status\\":1,\\"message\\":\\"Ok\\"}';");
+
+            Assert.IsNull(result);
+        }
+
+        [TestMethod]
+        public void ParseMetadataBlock_IgnoresTechnicalStreamFileNames()
+        {
+            Assert.IsNull(IcyMetadataReader.ParseMetadataBlock("StreamTitle='playlist.m3u8';"));
+            Assert.IsNull(IcyMetadataReader.ParseMetadataBlock("StreamTitle='deep96.aacp';"));
+        }
+
+        [TestMethod]
         public void ParseMetadataBlock_TrimsNullPaddingAndIgnoresEmptyTitle()
         {
             var result = IcyMetadataReader.ParseMetadataBlock("StreamTitle='Jazz FM';\0\0\0");
