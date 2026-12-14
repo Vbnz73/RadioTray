@@ -40,6 +40,7 @@ namespace RadioTray.Prototype
         private readonly SemaphoreSlim _playbackGate = new SemaphoreSlim(1, 1);
         private int _playbackRequestId;
         // Повторное нажатие кнопки активирует уже открытое окно, а не создаёт копию.
+        private DiFmWindow _diFmWindow;
         private LibraryWindow _libraryWindow;
         private FavoritesWindow _favoritesWindow;
         private SitesWindow _sitesWindow;
@@ -113,6 +114,19 @@ namespace RadioTray.Prototype
             _libraryWindow = new LibraryWindow(_libraryService, PlayStreamFromWindow) { Owner = this };
             _libraryWindow.Closed += (s, args) => _libraryWindow = null;
             _libraryWindow.Show();
+        }
+
+        private void DiFmButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_diFmWindow != null)
+            {
+                ActivateChildWindow(_diFmWindow);
+                return;
+            }
+
+            _diFmWindow = new DiFmWindow { Owner = this };
+            _diFmWindow.Closed += (s, args) => _diFmWindow = null;
+            _diFmWindow.Show();
         }
 
         private void ThemeButton_Click(object sender, RoutedEventArgs e)
@@ -575,6 +589,11 @@ namespace RadioTray.Prototype
             //    чтобы при освобождении нативного движка не пришли новые записи.
             try
             {
+                if (_diFmWindow != null)
+                {
+                    _diFmWindow.Close();
+                    _diFmWindow = null;
+                }
                 if (_visualizerWindow != null)
                 {
                     _visualizerWindow.Close();
